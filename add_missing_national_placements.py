@@ -9,7 +9,7 @@ corrections; this only inserts the missing rows and changes no existing row.
 Usage (from the repository root):
   py -3 add_missing_national_placements.py                 # preview, writes nothing
   py -3 add_missing_national_placements.py --year 2026
-  py -3 add_missing_national_placements.py --apply         # insert the missing rows
+  py -3 add_missing_national_placements.py --year 2026 --apply   # insert its missing rows
 """
 from __future__ import annotations
 
@@ -179,6 +179,8 @@ def main() -> None:
     parser.add_argument("--year", type=int, action="append", help="National year (repeatable)")
     parser.add_argument("--apply", action="store_true", help="Insert the missing placings")
     args = parser.parse_args()
+    if args.apply and not args.year:
+        parser.error("--apply needs --year; read that year's preview first")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
