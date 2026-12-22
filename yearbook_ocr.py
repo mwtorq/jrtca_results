@@ -3162,6 +3162,7 @@ _OWNER_TAIL_COMPLETE = frozenset(
         "zoe",
         "zeb",
         "yue",
+        "zah",
         "smith",
         "hall",
         "brown",
@@ -4930,10 +4931,10 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
         was_prev, prev_s = prev_s, s
         if _print_verified(was_prev, s):
             continue
-        # 1996 yearbooks print these statements (in italics) in place of a
-        # placing; every one in the text was compared with the page image.
+        # 1996 and 1997 yearbooks print these statements (in italics) in place
+        # of a placing; every one in the text was compared with the page image.
         if re.match(
-            r"(?i)^\d+(?:st|nd|rd|th)\s*:\s*(?:not\s+provided(?:\s+by\s+trial\s+"
+            r"(?i)^(?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:\s*(?:not\s+provided(?:\s+by\s+trial\s+"
             r"chair(?:man|person)|--contact\s+trial\s+chairman)?|not\s+reported)\s*$",
             s,
         ):
