@@ -3169,11 +3169,19 @@ def parse_placements(lines: List[str], trial_info: TrialInfo) -> List[PlacementR
             def _placement_division() -> str:
                 # Flat/Hurdles already encoded on the class name for racing.
                 if current_subdivision and 'RACING' in (current_division or '').upper():
-                    if (
-                        racing_subdivision_label(current_subdivision)
-                        or current_subdivision in ('Flat Racing', 'Hurdles Racing')
-                    ):
-                        return canon_div(current_division, clean_class)
+                    racing_label = racing_subdivision_label(current_subdivision) or (
+                        current_subdivision
+                        if current_subdivision in ('Flat Racing', 'Hurdles Racing')
+                        else ''
+                    )
+                    if racing_label:
+                        # Championship finals carry no Flat/Hurdles prefix, so a
+                        # final printed in the hurdles section needs the hint to
+                        # stay under STEEPLECHASE instead of defaulting to FLAT.
+                        hint = clean_class
+                        if racing_label == 'Hurdles Racing':
+                            hint = f"Hurdles Racing - {clean_class}"
+                        return canon_div(current_division, hint)
                 # Friday/Saturday/Sunday already encoded on lure/brush class names.
                 if current_subdivision and any(
                     key in (current_division or '').upper() for key in _DAY_AWARE_DIVISIONS

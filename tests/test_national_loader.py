@@ -47,6 +47,11 @@ class NationalPages(unittest.TestCase):
                    if PLACING_RE.search(line)]
         self.assertEqual(sum(bool(r.owner_name) for r in rows), len(on_page))
 
+        # Racing champions are printed in the hurdles section and stay there.
+        champs = [r.division for r in rows if 'RACING CHAMPION' in r.class_name.upper()]
+        self.assertGreaterEqual(len(champs), 15)
+        self.assertEqual(set(champs), {'RACING DIVISION - STEEPLECHASE RACES'})
+
     def test_2024(self):
         self.check_year(2024, 626, 18, 2)
 
@@ -55,6 +60,26 @@ class NationalPages(unittest.TestCase):
 
     def test_2026(self):
         self.check_year(2026, 556, 11, 3)
+
+
+class RacingChampions(unittest.TestCase):
+    PLACINGS = """
+PUPPY RACING CHAMPION & RESERVE
+Champion: Alpha, owned by A Owner
+Reserve: Bravo, owned by B Owner
+"""
+
+    def divisions(self, text):
+        return {r.division for r in parse_text(text) if 'CHAMPION' in r.class_name}
+
+    def test_final_in_hurdles_section_is_steeplechase(self):
+        text = ("RACING DIVISION\nFLAT RACES\nPups - Entries: 2\n1st: Alpha, owned by A Owner\n"
+                "STEEPLECHASE RACES\nPups - Entries: 2\n1st: Alpha, owned by A Owner" + self.PLACINGS)
+        self.assertEqual(self.divisions(text), {'RACING DIVISION - STEEPLECHASE RACES'})
+
+    def test_final_in_flat_section_stays_flat(self):
+        text = "RACING DIVISION\nFLAT RACES\nPups - Entries: 2\n1st: Alpha, owned by A Owner" + self.PLACINGS
+        self.assertEqual(self.divisions(text), {'RACING DIVISION - FLAT RACES'})
 
 
 class Headers(unittest.TestCase):
