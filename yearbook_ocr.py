@@ -4307,6 +4307,8 @@ def _iter_best_reserve_missing_header_hits(
             continue
         if _best_reserve_are_class_places(lines, i):
             continue
+        if i and _print_verified(lines[i - 1].strip(), s):
+            continue
         # Printed tie: Champion, Reserve, Reserve, then 4th (no 3rd).
         if (
             2 <= i < len(lines) - 1
@@ -4384,6 +4386,18 @@ _PRINT_VERIFIED_PAIRS = frozenset(
         (
             "1st: Merrills Mountain Scout, owned by Eastlake Terriers",
             "2nd: wist Hughes of Loblolly, owned by Debra Ellis",
+        ),
+        # 1998 Vol I, pt 1, scan page 62, Puppy Championship: two Reserve lines
+        # are printed under the Champion, then 3rd.
+        (
+            "Reserve: Lost Creek Blossom, owned by Greg & Chris Boyland",
+            "Reserve: Last Valley Wolfman, owned by Richard & Jan Finnerty",
+        ),
+        # 1998 Vol II, pt 2, scan page 7: "Youth Handler High Score & Reserve"
+        # is printed as a High Score line and a Reserve line (handler names).
+        (
+            "High Score: Elizabeth Wishe",
+            "Reserve: Jeffrey Finkernagel",
         ),
         # 1995 Vol 2 p. 18 of scan 143343: class printed 1st, 3rd, 4th, 5th, 6th
         (
@@ -4900,6 +4914,10 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
         if trunc_place_re.match(s):
             # Printed so in 1996 Vol 2, page 88 (checked on the page image).
             if s == "2nd: wist Hughes of Loblolly, owned by Debra Ellis":
+                continue
+            # Printed so in 1998 Vol III, pt 1, scan pages 21, 24, 25: the dog
+            # is entered as "J." (checked on the page images).
+            if re.match(r"^\d(?:st|nd|rd|th): J, owned by Marl[ei]ne Berthault$", s):
                 continue
             hits.append(("two_column_smash", s[:160]))
             n += 1
