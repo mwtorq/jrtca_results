@@ -1369,6 +1369,7 @@ _COLUMN_MARK_RE = re.compile(r"(?i)^---\s*column\s+(?:LEFT|RIGHT)\s*---$")
 _SECTIONISH_RE = re.compile(
     r"(?i)entries\s*:|division\b|champion\s*&\s*reserve|"
     r"\bbest\b.+(?:bitch|dog|puppy)|"
+    r"\bpuppy\s+championship\b|"
     r"\b(?:novice|open|advanced|bred by|puppies|pups|adults|veterans?)\b|"
     r"\b(?:american|alabama|georgia|california|new\s+york|florida|kansas|missouri)\s+bred\b|"
     r"missing class header|"
@@ -1395,6 +1396,7 @@ _CLASS_HEADER_HINT_RE = re.compile(
     r"\b(?:smooth|rough|broken)\b|"
     r"\b(?:bitches|dogs)\b|"
     r"\bbest\b.+(?:bitch|dog|puppy)|"
+    r"\bpuppy\s+championship\b|"
     r"champion\s*&\s*reserve|"
     r"family\s+class|brace\b|stud\s+dog|brood\s+bitch|"
     r"\bbronze\s+medallion(?:\s+class)?\b|"
@@ -6546,7 +6548,7 @@ def _is_ocr_noise_line(s: str) -> bool:
             r"suitability|spayed|neutered|fox|bronze|silver|gold|"
             r"championship|certificate|pre-|gtg|smooth|broken|rough|"
             r"puppies|bitches|dogs|"
-            r"national|challenge|stakes|memorial|kipper|terriers)\b",
+            r"national|challenge|stakes|memorial|kipper|terriers|breeder(?:'?s)?|trick|relay)\b",
             s,
         ):
             return False
@@ -7083,7 +7085,9 @@ def _demote_false_first_using_entries(text: str) -> str:
             and entries_n >= 2
             and places_seen
             and 1 in places_seen
-            and max(places_seen) < entries_n
+            # Yearbooks print six places at most, so a 1st after 6th starts a new
+            # class whose header was lost; it is never a 7th.
+            and max(places_seen) < min(entries_n, 6)
         ):
             seen_u = sorted(set(places_seen))
             # Contiguous 1..k, or one missing middle rank (``1st/3rd/4th`` then false 1st).
