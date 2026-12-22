@@ -663,7 +663,7 @@ def fix_place_rank_ocr(text: str) -> str:
     text = _sub_same_line(r"(?im)^id\s*:\s*", "2nd: ", text or "")
     # ``1st: t Name`` leftover single-letter ordinal dust
     text = _sub_same_line(
-        r"(?im)^(\d+(?:st|nd|rd|th)\s*:)\s*t\s+(?=[A-Z\"'])",
+        r"(?im)^(\d+(?:st|nd|rd|th)\s*:)\s*(?-i:t)\s+(?=[A-Z\"'])",
         r"\1 ",
         text or "",
     )
@@ -716,7 +716,8 @@ def fix_place_rank_ocr(text: str) -> str:
     # "5th: th. Name" / "4th: th Name" — leftover ordinal dust (dup_place)
     text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
-        r"(?:th|nd|rd|st)\s*[.:]?\s+",
+        # ...but "St." before a capital is a name: "1st: St. Elmos Fire".
+        r"(?!(?-i:St\.\s+[A-Z]))(?:th|nd|rd|st)\s*[.:]?\s+",
         r"\1 ",
         text,
     )
@@ -818,7 +819,7 @@ def fix_place_rank_ocr(text: str) -> str:
     )
     text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s+"
-        r"t\s+(?=[A-Z\"'“])",
+        r"(?-i:t)\s+(?=[A-Z\"'“])",
         r"\1 ",
         text,
     )
@@ -1029,6 +1030,12 @@ def _repair_first_place_ocr(text: str) -> str:
             continue
         for j in range(i + 1, min(i + 8, len(out))):
             s2 = out[j].strip()
+            # A page break or a "(continued)" header starts another printed
+            # page: its first place is not the next place of this class.
+            if re.match(r"(?i)^---\s*page\s+\d+\s*---", s2) or re.search(
+                r"(?i)\(continued\)\s*$", s2
+            ):
+                break
             if not s2 or _MARKER_RE.match(s2):
                 continue
             if _is_results_section_header(s2):
@@ -1069,7 +1076,12 @@ def _repair_skipped_place_ocr(text: str) -> str:
             break
         bj = place_idxs[k + 1]
         # Don't cross section headers between the two place lines
-        if any(_is_results_section_header(out[t]) for t in range(bi + 1, bj)):
+        if any(
+            _is_results_section_header(out[t])
+            or re.match(r"(?i)^---\s*page\s+\d+\s*---", out[t].strip())
+            or re.search(r"(?i)\(continued\)\s*$", out[t].strip())
+            for t in range(bi + 1, bj)
+        ):
             continue
         m6 = place_re.match(out[bj].strip())
         if m6 and int(m6.group(2)) == 6:
@@ -2473,6 +2485,14 @@ def _dedupe_adjacent_class_headers(text: str) -> str:
         ):
             out.append(ln)
             continue
+        # A result line (dog and owner, or a height Champion/Reserve line) is
+        # never a duplicate header: ``10-12 1/2" Champion: Sadie Rose, owned by
+        # ...`` was dropped as a copy of ``GO-TO-GROUND CHAMPION & RESERVE``.
+        if re.search(r"(?i)\bowned\s+by\b", ln) or _is_non_place_result_line(
+            ln.strip()
+        ):
+            out.append(ln)
+            continue
         if _ordinal_place_line(ln) or (out and _ordinal_place_line(out[-1])):
             out.append(ln)
             continue
@@ -3046,7 +3066,14 @@ _OCR_AUDIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("age_I_yr", re.compile(r"(?i),\s*[I|]\s*yr\b|\b[I|]\s*yr\s*&")),
     ("juages", re.compile(r"(?i)\bJuages\b|\bJuaqes\b")),
     ("place_dnd", re.compile(r"(?im)^dnd\s*:|\bdnd\s*:")),
-    ("dup_place", re.compile(r"(?im)^(?:\d*(?:st|nd|rd|th)\s*:)\s*(?:\d*(?:st|nd|rd|th))\s*[.:]")),
+    (
+        "dup_place",
+        # "St." before a capital is a name ("1st: St. Elmos Fire"), not a rank.
+        re.compile(
+            r"(?im)^(?:\d*(?:st|nd|rd|th)\s*:)\s*(?!(?-i:St\.\s+[A-Z]))"
+            r"(?:\d*(?:st|nd|rd|th))\s*[.:]"
+        ),
+    ),
     ("place_and", re.compile(r"(?im)^and\s*:")),
     ("place_3id", re.compile(r"(?im)^3id\s*:")),
     ("place_9nd", re.compile(r"(?i)\b9nd\s*:")),
@@ -3119,6 +3146,9 @@ _OWNER_TAIL_COMPLETE = frozenset(
     {
         # ultra-common / previously false-positive surnames (2–5 letters)
         "king",
+        "key",
+        "vaz",
+        "zoe",
         "smith",
         "hall",
         "brown",
@@ -3358,7 +3388,13 @@ def is_owner_tail_trunc_line(line: str) -> bool:
     if re.search(r"(?i)\brussell\s+run\s*$", s):
         return False
     # Printed exactly so in 1994: surname "All" (four pages) and "Coffey & Cur".
-    if re.search(r"\bowned by (?:Laurell? All|Coffey & Cur)\s*$", s):
+    # 1995 Vol 2 prints "Vicki Young & Dave Cap" and (three times)
+    # "Michelle Williams/Kimberly Wen".
+    if re.search(
+        r"\bowned by (?:Laurell? All|Coffey & Cur|Vicki Young & Dave Cap|"
+        r"Michelle Williams/Kimberly Wen)\s*$",
+        s,
+    ):
         return False
     m = re.search(r"(?i)\bowned\s+by\b(.+)$", s)
     if not m:
@@ -3858,6 +3894,18 @@ def _iter_incomplete_entries_hits(
         if entries_n is not None and _best_reserve_are_class_places(lines, i):
             place_ranks.append(1)
             continue
+        if _PAGE_BREAK_RE.match(s) and entries_n is not None and not place_ranks:
+            # Header printed as the last line of a page: its places are on the
+            # next printed page, which front/back scan passes keep in another
+            # file. Nothing is missing from this page.
+            prev = next((x.strip() for x in reversed(lines[:i]) if x.strip()), "")
+            nxt = next((x.strip() for x in lines[i + 1 :] if x.strip()), "")
+            if prev == header.strip() and not re.match(
+                r"(?i)^(?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:", nxt
+            ):
+                entries_n = None
+                header = ""
+            continue
         if _PAGE_BREAK_RE.match(s) or _COLUMN_MARK_RE.match(s) or _MARKER_RE.match(s):
             continue
         if _is_hq_metadata_line(s):
@@ -3899,6 +3947,11 @@ def _iter_incomplete_entries_hits(
                 header = s
                 place_ranks = []
             continue
+    last = next((x.strip() for x in reversed(lines) if x.strip()), "")
+    if entries_n is not None and not place_ranks and last == header.strip():
+        # Header printed as the last line of the last page: places are on the
+        # facing page, held in another scan file.
+        return hits
     flush("EOF")
     return hits
 
@@ -4002,7 +4055,7 @@ def _iter_midclass_page_dropout_hits(
 _TRIAL_TITLE_LINE_RE = re.compile(
     r"(?i)^(?:"
     r".{0,80}\b(?:Jack\s+Russell\s+)?Terrier\s+(?:Club\s+)?"
-    r"(?:Fall\s+|Spring\s+|Summer\s+|Winter\s+)?Trials?\b|"
+    r"(?:Fall\s+|Spring\s+|Summer\s+|Winter\s+)?(?:Trials?|Trail)\b|"
     r".{0,80}\b(?:Spring|Fall|Summer|Winter|National|Puppy|Hunt|"
     r"May|June|July|August|September|October|November|December|"
     r"Inaugural|Annual)\s+Trials?\b|"
@@ -4293,6 +4346,37 @@ def _iter_best_reserve_missing_header_hits(
 
 
 
+# Line pairs (previous line, line) that look like OCR damage but were compared
+# with the page image and are printed exactly so. Keyed on both lines so the
+# same words elsewhere are still flagged.
+_PRINT_VERIFIED_PAIRS = frozenset(
+    {
+        # 1995 Vol 2, Midwest trial: racing champions printed as "not provided"
+        ("PUPPIES:", "Champion: not provided"),
+        ("Champion: not provided", "Reserve: not provided"),
+        # 1995 Vol 2 p. 3 of scan 142110: class printed 1st, 2nd, 3rd, 5th
+        (
+            "3rd: Ridgeview Cody, owned by Cathy & Joe Monzingo",
+            "5th: All Season Lightning, owned by Jim & Velma Watson",
+        ),
+        # 1995 Vol 2 printed page 126 ("pg 126.pdf"): class printed 1st, 2nd, 4th, 5th
+        (
+            "2nd: Briarpatch Bidder, owned by Dan Tarchini",
+            "4th: North Country Chelsea, owned by Elizabeth McArthur",
+        ),
+        # 1995 Vol 2 p. 18 of scan 143343: class printed 1st, 3rd, 4th, 5th, 6th
+        (
+            "1st: Blackland Cheyenne, owned by Kenneth & Rose Cox",
+            "3rd: Dolly, owned by Bob & Jan Lowry",
+        ),
+    }
+)
+
+
+def _print_verified(prev: str, cur: str) -> bool:
+    return (norm_space(prev or ""), norm_space(cur or "")) in _PRINT_VERIFIED_PAIRS
+
+
 def _iter_place_rank_gap_hits(
     lines: list[str], *, max_samples: int = 40
 ) -> list[tuple[str, str]]:
@@ -4305,11 +4389,15 @@ def _iter_place_rank_gap_hits(
     place_ranks: list[tuple[int, str]] = []
     header = ""
 
+    tied: set[int] = set()
+
     def flush() -> None:
         nonlocal place_ranks, header
         if len(place_ranks) >= 2:
             for (a, sa), (b, sb) in zip(place_ranks, place_ranks[1:]):
-                if b > a + 1:
+                if b == a + 2 and a in tied:
+                    continue
+                if b > a + 1 and not _print_verified(sa, sb):
                     hits.append(
                         (
                             "place_rank_gap",
@@ -4319,6 +4407,7 @@ def _iter_place_rank_gap_hits(
                     if len(hits) >= max_samples:
                         break
         place_ranks = []
+        tied.clear()
 
     for line in lines:
         if len(hits) >= max_samples:
@@ -4349,9 +4438,12 @@ def _iter_place_rank_gap_hits(
         if m:
             rank = int(m.group(1))
             if 1 <= rank <= 12:
-                # restart at lower/equal rank without header = new block
-                if place_ranks and rank <= place_ranks[-1][0]:
+                # restart at lower rank without header = new block
+                if place_ranks and rank < place_ranks[-1][0]:
                     flush()
+                if place_ranks and rank == place_ranks[-1][0]:
+                    # Tie: two dogs share a rank and the next rank is skipped.
+                    tied.add(rank)
                 place_ranks.append((rank, s))
             continue
         if (
@@ -4443,6 +4535,10 @@ def _iter_agility_racing_smash_hits(
                     # later GTG/Racing is a clean boundary — not a smash.
                     if saw_first and place_n >= 4 and max_rank >= 6:
                         break
+                    # Class continued from the facing page (other scan file):
+                    # its first places are there, so it does not start at 1st.
+                    if place_n >= 1 and re.search(r"(?i)\(continued\)\s*$", header):
+                        break
                     _add(f"{header[:50]} -> {t[:90]}")
                     break
                 pm = re.match(r"(?i)^(\d+)(?:st|nd|rd|th)\s*:", t)
@@ -4479,6 +4575,9 @@ def _iter_agility_racing_smash_hits(
                     r"(?i)^(?:\d[\d\s\-/]*1/2|\d+\s*-\s*\d+).*(?:Champion|Reserve)\s*:",
                     t,
                 ) or re.match(r"(?i)^(?:Champion|Reserve)\s*:", t):
+                    break
+                if re.match(r"(?i)^(?:results\s+)?not\s+provided\s*$", t):
+                    # The yearbook printed "not provided" under the header.
                     break
                 if _RACING_FOLLOW_RE.match(t):
                     _add(f"{s[:50]} -> {t[:90]}")
@@ -4591,6 +4690,18 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
             if end < 0:
                 end = min(len(text), m.end() + 120)
             line = text[start:end].strip()
+            pair = [x.strip() for x in text[start:end].split("\n") if x.strip()]
+            if len(pair) == 2 and _print_verified(pair[0], pair[1]):
+                continue
+            before = text[:start].rstrip().rsplit("\n", 1)[-1].strip()
+            rk = re.match(r"(?i)^(\d+)(?:st|nd|rd|th)\s*:", pair[0]) if pair else None
+            if (
+                rk
+                and re.match(r"^\w+_then_\w+_no_\d$", code)
+                and re.match(rf"(?i)^{rk.group(1)}(?:st|nd|rd|th)\s*:", before)
+            ):
+                # Tie (3rd, 3rd, 5th): the skipped rank is normal numbering.
+                continue
             hits.append((code, line[:160]))
             n += 1
             if n >= max_samples:
@@ -4777,18 +4888,22 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
     not_prov_re = re.compile(
         r"(?i)^(?:\d+(?:st|nd|rd|th)|champion|reserve|best)\s*:\s*not\s+provided\b"
     )
+    prev_s = ""
     for ln in lines:
         if n >= max_samples:
             break
         s = ln.strip()
         if not s:
             continue
+        was_prev, prev_s = prev_s, s
+        if _print_verified(was_prev, s):
+            continue
         if not_prov_re.match(s) or (
             lc_place_re.match(s)
             and not re.search(r"(?i)\b(?:owned|bred|handled|handling)\s+by\b", s)
             and not re.match(r"(?i)^(?:\d+(?:st|nd|rd|th)|champion|reserve|best)\s*:\s*(?:n/?a|none)\s*$", s)
             and not re.match(
-                r"(?i)^(?:\d+(?:st|nd|rd|th)|champion|reserve|best)\s*:\s*disqualified\b",
+                r"(?i)^(?:\d+(?:st|nd|rd|th)|champion|reserve|best)\s*:\s*(?:disqualified|inelig[ai]ble)\b",
                 s,
             )
         ):
@@ -6367,7 +6482,14 @@ def _rehome_orphan_adult_height_champs(lines: list[str]) -> list[str]:
         j = start - 1
         while j >= 0:
             s = lines[j].strip()
-            if not s or _ADULT_HEIGHT_CHAMP_RE.match(s):
+            if (
+                not s
+                or _ADULT_HEIGHT_CHAMP_RE.match(s)
+                # The header can be the last line of the previous page.
+                or _PAGE_BREAK_RE.match(s)
+                or _MARKER_RE.match(s)
+                or re.match(r"(?i)^\d{4}\s+JRTCA\s+Yearbook\b", s)
+            ):
                 j -= 1
                 continue
             if _ADULT_RACING_CR_HEADER_RE.match(s):
@@ -6652,6 +6774,9 @@ def _is_ocr_noise_line(s: str) -> bool:
     # Yearbook folio bleed: ``1997 JRTCA Yearbook, Vol. I – 28`` / ``Vol. | 28``
     if re.match(r"(?i)^\d{4}\s+JRTCA\s+Yearbook\b", s):
         return True
+    # Printed statement under a class or championship header.
+    if re.match(r"(?i)^(?:results\s+)?not\s+provided\s*$", s):
+        return False
     # Place dust without colon: ``1t Stephens`` / ``t Name`` (mangled 1st:)
     if re.match(r"(?i)^(?:\d?t|[il!|]st)\s+[A-Za-z]", s) and not re.search(
         r"(?i)\b(?:owned\s+by|entries\s*:)\b", s
