@@ -3566,7 +3566,7 @@ def _complete_owner_tail_stubs_from_document(text: str) -> str:
 
 _BEST_RESERVE_SECTION_RE = re.compile(
     r"(?i)^(?:(?:SPECIAL\s+AWARD,\s*)?BEST\b.+\bRESERVE\b|"
-    r"BEST\s+(?:DOG|BITCH|PUP|WORKING|OPEN|4-6|NATURAL|TERRIER|JRTCA|FAMILY)\b|"
+    r"BEST\s+(?:DOG|BITCH|PUP|WORKING|OPEN|4-6|NATURAL|TERRIER|JRTCA|FAMILY|VETERAN)\b|"
     # BEST JRTCA WORKING TERRIER (with optional Entries / OCR truncation)
     r"BEST\s+JRTCA\s+WOR(?:KING)?(?:\s+TERRIER)?\b|"
     # Best 4 up to 6 months Puppies / Best … Puppies
@@ -3779,6 +3779,12 @@ def _iter_incomplete_entries_hits(
             continue
         if _is_hq_metadata_line(s):
             # PARKED / Source notes are not classes; never open Entries:N from them.
+            continue
+        if re.match(r"(?i)^results\s+(?:were\s+)?not\s+(?:provided|available)\b", s):
+            # The yearbook printed the class but had no placings for it.
+            entries_n = None
+            header = ""
+            place_ranks = []
             continue
         if _BEST_RESERVE_SECTION_RE.match(s) or _BEST_RESERVE_ROLE_LINE_RE.match(s):
             flush(s)
