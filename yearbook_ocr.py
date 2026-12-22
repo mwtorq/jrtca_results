@@ -1169,7 +1169,7 @@ def _normalize_owned_by_ocr(text: str) -> str:
     def repl(m: re.Match) -> str:
         word = m.group(1)
         low = word.lower()
-        if low in ("owned", "bred"):
+        if low in ("owned", "bred", "founded", "handed", "signed", "joined"):
             return m.group(0)
         if low in ("hy", "ny", "dowend", "owend", "owncd", "owmed", "ovned"):
             return "owned by"
@@ -1370,6 +1370,7 @@ _SECTIONISH_RE = re.compile(
     r"(?i)entries\s*:|division\b|champion\s*&\s*reserve|"
     r"\bbest\b.+(?:bitch|dog|puppy)|"
     r"\bpuppy\s+championship\b|"
+    r"\bintermediate\s+certificate\b|\btrick\s+class\b|"
     r"\b(?:novice|open|advanced|bred by|puppies|pups|adults|veterans?)\b|"
     r"\b(?:american|alabama|georgia|california|new\s+york|florida|kansas|missouri)\s+bred\b|"
     r"missing class header|"
@@ -1397,6 +1398,7 @@ _CLASS_HEADER_HINT_RE = re.compile(
     r"\b(?:bitches|dogs)\b|"
     r"\bbest\b.+(?:bitch|dog|puppy)|"
     r"\bpuppy\s+championship\b|"
+    r"\bintermediate\s+certificate\b|\btrick\s+class\b|"
     r"champion\s*&\s*reserve|"
     r"family\s+class|brace\b|stud\s+dog|brood\s+bitch|"
     r"\bbronze\s+medallion(?:\s+class)?\b|"
@@ -3275,6 +3277,9 @@ def is_owner_tail_trunc_line(line: str) -> bool:
     # Section boilerplate, not an owner surname crop
     if re.search(r"(?i)conformation\s+champion|exhibitor\s+dog", s):
         return False
+    # Kennel printed in full: ``owned by The Bradford's Russell Run``
+    if re.search(r"(?i)\brussell\s+run\s*$", s):
+        return False
     m = re.search(r"(?i)\bowned\s+by\b(.+)$", s)
     if not m:
         return False
@@ -3561,11 +3566,11 @@ def _complete_owner_tail_stubs_from_document(text: str) -> str:
 
 _BEST_RESERVE_SECTION_RE = re.compile(
     r"(?i)^(?:(?:SPECIAL\s+AWARD,\s*)?BEST\b.+\bRESERVE\b|"
-    r"BEST\s+(?:DOG|BITCH|PUP|WORKING|OPEN|4-6|NATURAL|TERRIER|JRTCA)\b|"
+    r"BEST\s+(?:DOG|BITCH|PUP|WORKING|OPEN|4-6|NATURAL|TERRIER|JRTCA|FAMILY)\b|"
     # BEST JRTCA WORKING TERRIER (with optional Entries / OCR truncation)
     r"BEST\s+JRTCA\s+WOR(?:KING)?(?:\s+TERRIER)?\b|"
     # Best 4 up to 6 months Puppies / Best … Puppies
-    r"Best\s+\d.+\bmonths?\b.*\bPuppies?\b|"
+    r"Best\s+\d.+\bmonths?\b.*\bPupp(?:y|ies?)\b|"
     # mid-line BEST…RESERVE (e.g. YOUTH HIGH SCORE BEST & RESERVE)
     r".*\bBEST\b.+\bRESERVE\b|"
     # BEST … PUP AND RESERVE (AND instead of &)
@@ -4481,6 +4486,9 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
         if "," not in s:
             continue
         if re.search(r"(?i)\b(?:owned|bred)\s+by\b", s):
+            continue
+        # Printed as "Dog, owner's name n/a" when the owner was not supplied.
+        if re.search(r"(?i),\s*owner's\s+name\s+n/a\s*$", s):
             continue
         hits.append(("missing_owned_by", s[:160]))
         n += 1
