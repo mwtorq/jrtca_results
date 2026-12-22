@@ -755,6 +755,9 @@ def normalize_line_for_placement(line: str) -> str:
     line = re.sub(r'\bchampon\b', 'Champion', line, flags=re.IGNORECASE)
     line = re.sub(r'\bchamp\s+ion\b', 'Champion', line, flags=re.IGNORECASE)
     line = re.sub(r'\bresenve\b', 'Reserve', line, flags=re.IGNORECASE)
+    # Nose Work / Youth finals label the winner "High Score:" and the runner-up
+    # "Reserve:"; the winner is stored as Champion like every other final.
+    line = re.sub(r'^\s*high\s+score\s*:\s*', 'Champion: ', line, count=1, flags=re.IGNORECASE)
     # Convert dash-separated placements to colon-separated for consistent parsing.
     # Some files (e.g. 2017 MO Earthdogs PDF) use en-dash/em-dash as the placement
     # separator: "1st – Dog Name (Owner)" or "Champion – Dog Name (Owner)".
@@ -1089,7 +1092,7 @@ def normalize_owned_by_text(text: str) -> str:
     # Consume hyphen/dash before "owned by" so "Dog - owned by Owner" does not
     # leave a trailing dash glued onto the dog name.
     text = re.sub(
-        r'[,.\s\-–—]*(?:orwned|owend|ownde|rowned|9wned|aowned|owned)\s*(?:by\s*)?',
+        r'[,.\s\-–—]*(?:orwned|owend|ownde|rowned|9wned|aowned|owned)\s*(?:by\s*|be\s+)?',
         ', owned by ',
         text,
         count=1,
@@ -1354,6 +1357,10 @@ _FALSE_DIVISION_HEADERS = frozenset({
 def is_agility_subdivision_header(line_normalized: str) -> bool:
     """Agility section labels (Jumpers/Standard), not a main division switch."""
     upper = re.sub(r'\s+', ' ', line_normalized.strip().upper())
+    # "Agility Jumpers, Adult, 10 up to 12½” – Entries: 3" is a class, not a
+    # section label; treating it as a label drops every placing under it.
+    if _ENTRIES_MARKER_RE.search(upper):
+        return False
     if upper in _FALSE_DIVISION_HEADERS:
         return True
     if upper.startswith('JUMPING') and upper.endswith('DIVISION'):
@@ -1387,7 +1394,7 @@ def is_division_header(line_clean: str, line_for_division: str) -> bool:
         return False
     if re.search(r'\bENTRIES?\b', upper):
         return False
-    if re.search(r'\b(?:CHAMPION|BEST)\s*(?:&|AND)\s*RES', upper):
+    if re.search(r'\b(?:CHAMPION|BEST|HIGH\s+SCORE(?:\s+\w+){0,4})\s*(?:&|AND)\s*RES', upper):
         return False
     # "Youth High Point Award" / "Child Handler High Point" are CLASSES (or
     # award results), not divisions — treating them as YOUTH swallows the
@@ -3162,11 +3169,19 @@ def parse_placements(lines: List[str], trial_info: TrialInfo) -> List[PlacementR
             def _placement_division() -> str:
                 # Flat/Hurdles already encoded on the class name for racing.
                 if current_subdivision and 'RACING' in (current_division or '').upper():
-                    if (
-                        racing_subdivision_label(current_subdivision)
-                        or current_subdivision in ('Flat Racing', 'Hurdles Racing')
-                    ):
-                        return canon_div(current_division, clean_class)
+                    racing_label = racing_subdivision_label(current_subdivision) or (
+                        current_subdivision
+                        if current_subdivision in ('Flat Racing', 'Hurdles Racing')
+                        else ''
+                    )
+                    if racing_label:
+                        # Championship finals carry no Flat/Hurdles prefix, so a
+                        # final printed in the hurdles section needs the hint to
+                        # stay under STEEPLECHASE instead of defaulting to FLAT.
+                        hint = clean_class
+                        if racing_label == 'Hurdles Racing':
+                            hint = f"Hurdles Racing - {clean_class}"
+                        return canon_div(current_division, hint)
                 # Friday/Saturday/Sunday already encoded on lure/brush class names.
                 if current_subdivision and any(
                     key in (current_division or '').upper() for key in _DAY_AWARE_DIVISIONS
