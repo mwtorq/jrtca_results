@@ -18,10 +18,12 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from functools import lru_cache
 import sys
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable
 
@@ -582,84 +584,117 @@ _PLACE_RANK_OCR = (
 )
 
 
+@lru_cache(maxsize=None)
+def _same_line_spaces(pattern: str) -> str:
+    """Make ``\\s`` in a pattern stop at line ends, so a fix never joins two lines."""
+    out: list[str] = []
+    in_class = False
+    i = 0
+    while i < len(pattern):
+        pair = pattern[i : i + 2]
+        if pair[0] == "\\" and len(pair) == 2:
+            if pair == r"\s":
+                out.append(r" \t" if in_class else r"[^\S\n]")
+            else:
+                out.append(pair)
+            i += 2
+            continue
+        if pair[0] == "[":
+            in_class = True
+        elif pair[0] == "]":
+            in_class = False
+        out.append(pair[0])
+        i += 1
+    return "".join(out)
+
+
+def _sub_same_line(pattern: str, repl, text: str, flags: int = 0) -> str:
+    """``re.sub`` whose ``\\s`` cannot cross a line end.
+
+    With plain ``\\s*`` a header such as ``CHAMPION & RESERVE:`` swallowed the
+    ``Champion: Dog`` line printed under it.
+    """
+    return re.sub(_same_line_spaces(pattern), repl, text, flags=flags)
+
+
 def fix_place_rank_ocr(text: str) -> str:
     """Correct misread trial/class place ranks (Sths→5ths, Bths→6ths, …)."""
-    text = re.sub(r"(?im)^(\d+(?:st|nd|rd|th):\s*)istt\s+", r"\1", text or "")
+    text = _sub_same_line(r"(?im)^(\d+(?:st|nd|rd|th):\s*)istt\s+", r"\1", text or "")
     # ``1st: 1stt Name`` / ``1st: 2ndt Name`` — ordinal echoed with trailing t
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(\d+(?:st|nd|rd|th)\s*:)\s*\d*(?:st|nd|rd|th)t\s+",
         r"\1 ",
         text or "",
     )
     # ``1st: 1st! Name`` bang-ordinal echo
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(\d+(?:st|nd|rd|th)\s*:)\s*\d*(?:st|nd|rd|th)!\s*",
         r"\1 ",
         text or "",
     )
     # Role lines OCR'd as ``BEST:`` / ``RESERVE:`` (all caps) or ``2eserve:``
-    text = re.sub(r"(?im)^BEST\s*:\s*", "Best: ", text or "")
-    text = re.sub(r"(?im)^RESERVE\s*:\s*", "Reserve: ", text or "")
-    text = re.sub(r"(?im)^CHAMPION\s*:\s*", "Champion: ", text or "")
+    text = _sub_same_line(r"(?im)^BEST\s*:\s*", "Best: ", text or "")
+    text = _sub_same_line(r"(?im)^RESERVE\s*:\s*", "Reserve: ", text or "")
+    text = _sub_same_line(r"(?im)^CHAMPION\s*:\s*", "Champion: ", text or "")
     # Margin dust before a role: ``aos Reserve:`` / ``7 Champion:`` / ``'iim CHAMPION:``
-    text = re.sub(
+    text = _sub_same_line(
         r"(?m)^\W*(?:[a-z]{1,3}|\d)[ \t]+"
         r"(?=(?:Champion|CHAMPION|Reserve|RESERVE|Best|BEST)[ \t]*:)",
         "",
         text or "",
     )
-    text = re.sub(r"(?im)^2eserve\s*:\s*", "Reserve: ", text or "")
-    text = re.sub(r"(?im)^(?:d|t)eserve\s*:\s*", "Reserve: ", text or "")
-    text = re.sub(r"(?im)^3ronze\s+Medallion\b", "Bronze Medallion", text or "")
+    text = _sub_same_line(r"(?im)^2eserve\s*:\s*", "Reserve: ", text or "")
+    text = _sub_same_line(r"(?im)^(?:d|t)eserve\s*:\s*", "Reserve: ", text or "")
+    text = _sub_same_line(r"(?im)^3ronze\s+Medallion\b", "Bronze Medallion", text or "")
     # Bare ``istt Name`` (leading 1st: digit lost)
-    text = re.sub(r"(?im)^istt\s+", "1st: ", text or "")
-    text = re.sub(r"(?im)^1stt\s+", "1st: ", text or "")
+    text = _sub_same_line(r"(?im)^istt\s+", "1st: ", text or "")
+    text = _sub_same_line(r"(?im)^1stt\s+", "1st: ", text or "")
     # Lost leading digit on ordinals: ``tt:``/``st:`` → 1st, ``nd:`` → 2nd, ``rd:`` → 3rd
-    text = re.sub(r"(?im)^(?:tt|st)\s*:\s*", "1st: ", text or "")
-    text = re.sub(r"(?im)^nd\s*:\s*", "2nd: ", text or "")
-    text = re.sub(r"(?im)^rd\s*:\s*", "3rd: ", text or "")
+    text = _sub_same_line(r"(?im)^(?:tt|st)\s*:\s*", "1st: ", text or "")
+    text = _sub_same_line(r"(?im)^nd\s*:\s*", "2nd: ", text or "")
+    text = _sub_same_line(r"(?im)^rd\s*:\s*", "3rd: ", text or "")
     # ``th:`` after a prior 3rd/4th/5th often means next place (4th–6th)
-    text = re.sub(r"(?im)^th\s*:\s*", "4th: ", text or "")
+    text = _sub_same_line(r"(?im)^th\s*:\s*", "4th: ", text or "")
     # ``tt Name`` (colon optional)
-    text = re.sub(r"(?im)^tt\s+(?=[A-Z\"'])", "1st: ", text or "")
+    text = _sub_same_line(r"(?im)^tt\s+(?=[A-Z\"'])", "1st: ", text or "")
     # ``t: Name`` only when colon present (avoid eating ``to …``)
-    text = re.sub(r"(?im)^t:\s+(?=[A-Z\"'])", "1st: ", text or "")
+    text = _sub_same_line(r"(?im)^t:\s+(?=[A-Z\"'])", "1st: ", text or "")
     # ``id: Name`` — common 2nd: OCR miss
-    text = re.sub(r"(?im)^id\s*:\s*", "2nd: ", text or "")
+    text = _sub_same_line(r"(?im)^id\s*:\s*", "2nd: ", text or "")
     # ``1st: t Name`` leftover single-letter ordinal dust
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(\d+(?:st|nd|rd|th)\s*:)\s*t\s+(?=[A-Z\"'])",
         r"\1 ",
         text or "",
     )
     # ``4th: h: Name`` / ``1st: th Name`` column-dust ordinals
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(\d+(?:st|nd|rd|th)\s*:)\s*h:\s*",
         r"\1 ",
         text or "",
     )
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(\d+(?:st|nd|rd|th)\s*:)\s*th\s+(?=[A-Z\"'])",
         r"\1 ",
         text or "",
     )
-    text = re.sub(r"(?im)^hampionship\b", "Championship", text or "")
+    text = _sub_same_line(r"(?im)^hampionship\b", "Championship", text or "")
     # Truncated Best/Puppy section banners
-    text = re.sub(r"(?im)^est\s*:\s*", "Best: ", text or "")
-    text = re.sub(r"(?im)^3est\s*:\s*", "Best: ", text or "")
-    text = re.sub(r"(?im)^EST\s+(BITCH|DOG|OPEN|PUP|WORKING|4-6)\b", r"BEST \1", text or "")
-    text = re.sub(r"(?im)^3EST\b", "BEST", text or "")
-    text = re.sub(r"(?im)^UPPY\s+CONFORMATION\b", "PUPPY CONFORMATION", text or "")
-    text = re.sub(r"(?im)^Norking\s+Terrier\b", "Working Terrier", text or "")
+    text = _sub_same_line(r"(?im)^est\s*:\s*", "Best: ", text or "")
+    text = _sub_same_line(r"(?im)^3est\s*:\s*", "Best: ", text or "")
+    text = _sub_same_line(r"(?im)^EST\s+(BITCH|DOG|OPEN|PUP|WORKING|4-6)\b", r"BEST \1", text or "")
+    text = _sub_same_line(r"(?im)^3EST\b", "BEST", text or "")
+    text = _sub_same_line(r"(?im)^UPPY\s+CONFORMATION\b", "PUPPY CONFORMATION", text or "")
+    text = _sub_same_line(r"(?im)^Norking\s+Terrier\b", "Working Terrier", text or "")
     # Racing header leading-letter dropout
-    text = re.sub(r"(?im)^(?:teran|steran|eteran)\s+", "Veteran ", text or "")
-    text = re.sub(r"(?im)^gs,\s+1\s+yr", "Dogs, 1 yr", text or "")
-    text = re.sub(r"(?im)^(?:ches|tches),\s+1\s+yr", "Bitches, 1 yr", text or "")
+    text = _sub_same_line(r"(?im)^(?:teran|steran|eteran)\s+", "Veteran ", text or "")
+    text = _sub_same_line(r"(?im)^gs,\s+1\s+yr", "Dogs, 1 yr", text or "")
+    text = _sub_same_line(r"(?im)^(?:ches|tches),\s+1\s+yr", "Bitches, 1 yr", text or "")
     if not text:
         return text
     # Leading dust before place: "'1st:" / "é2nd:" / "©3rd:"
     # Use ASCII-only class — Python \w matches é and would miss it.
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^[^A-Za-z0-9]*"
         r"(?=(?:\d*(?:st|nd|rd|th)|best|champion|reserve)\s*:)",
         "",
@@ -667,29 +702,29 @@ def fix_place_rank_ocr(text: str) -> str:
     )
     # Next place glued onto previous surname: "Kesickoth: Michelle" / "Berkebileoth: — Crystal"
     # (leading digit of 5th dropped → "oth:"/"ith:"; not a real surname before ":")
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)([A-Za-z])(?:5\s*th|oth|ith)\s*:\s*[_\-–—−]*\s*(?=[A-Z\"'])",
         r"\1\n5th: ",
         text,
     )
     # "4th: ith: Name" — 5th mangled after prior place (4th dog often lost in OCR)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b\d+(?:st|nd|rd|th)\s*:\s*(?:ith|oth)\s*:\s*",
         "5th: ",
         text,
     )
     # "5th: th. Name" / "4th: th Name" — leftover ordinal dust (dup_place)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"(?:th|nd|rd|st)\s*[.:]?\s+",
         r"\1 ",
         text,
     )
     for pat, repl in _PLACE_RANK_OCR:
-        text = re.sub(pat, repl, text)
+        text = _sub_same_line(pat, repl, text)
     # Scanner/rule dust between place and dog name:
     # "6th: — Name" / "1st: ! Farmstead" / fullwidth ！ / ¡
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"(?:[_\-–—−+!.¡！'\"`]+(?:\s*[_\-–—−+!.¡！'\"`]*)*)\s*",
         r"\1 ",
@@ -699,28 +734,28 @@ def fix_place_rank_ocr(text: str) -> str:
     #   "| Am Prancer" / "¦Am Prancer" → "I Am …"
     #   "| Foxwarren" / "|mpressive" → strip pipe or I+letter (not a free leading I)
     _PIPE = r"[|¦ǀӀІ丨]"
-    text = re.sub(
+    text = _sub_same_line(
         rf"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*{_PIPE}\s*Am\b",
         r"\1 I Am",
         text,
     )
-    text = re.sub(
+    text = _sub_same_line(
         rf"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*{_PIPE}\s+(?=[A-Za-z\"'])",
         r"\1 ",
         text,
     )
-    text = re.sub(
+    text = _sub_same_line(
         rf"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*{_PIPE}([a-z])",
         r"\1 I\2",
         text,
     )
-    text = re.sub(
+    text = _sub_same_line(
         rf"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*{_PIPE}([A-Z])",
         r"\1 \2",
         text,
     )
     # Spurious leading "I " before a real dog/kennel name (over-corrected pipe dust)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s+I\s+"
         r"(?!Am\b)(?=[A-Z][a-z]{2,})",
         r"\1 ",
@@ -728,28 +763,28 @@ def fix_place_rank_ocr(text: str) -> str:
     )
     # "4th: 3 ey             4th: Rootie" / "1st: fn,             1st Name"
     # junk then repeated place (2nd place often missing colon); keep last place
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(?:\d+(?:st|nd|rd|th)\s*:)[ \t]*.{0,40}?[ \t]{2,}"
         r"(?=(\d+(?:st|nd|rd|th)\s*:?\s))",
         "",
         text,
     )
     # Same with only one space before the repeated place: "1st: fn, 1st Name"
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(?:\d+(?:st|nd|rd|th)\s*:)[ \t]+[A-Za-z]{1,4}[.,]?[ \t]+"
         r"(?=(\d+(?:st|nd|rd|th)\s*:?\s))",
         "",
         text,
     )
     # "2nd: ond: Name" / "3rd: did: Name" / "3rd: rd: Name" — mangled place echo
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"(?:ond|did|rd|st|th|nd|nnd|prd|ith)\s*:\s*",
         r"\1 ",
         text,
     )
     # "2nd: F-            ond: Name" — junk fragment then place-echo (1997 Vol I)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"[A-Za-z0-9]{1,6}[\-–—.]?\s{2,}"
         r"(?:ond|did|rd|st|th|nd|nnd|prd|ith)\s*:\s*",
@@ -758,7 +793,7 @@ def fix_place_rank_ocr(text: str) -> str:
     )
     # "2nd: ;         ond: Name" / "2nd: :          ond:" / "2nd: ]        ond:"
     # punct/symbol dust between place and place-echo (1999–2001)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"[^\w\n]{1,8}\s*"
         r"(?:ond|did|rd|st|th|nd|nnd|prd|ith)\s*:\s*",
@@ -766,61 +801,61 @@ def fix_place_rank_ocr(text: str) -> str:
         text,
     )
     # Bare "ond: Name" (lost leading "2") — line-start or mid-line after non-letters
-    text = re.sub(r"(?i)(?<![A-Za-z])ond\s*:\s*", "2nd: ", text)
+    text = _sub_same_line(r"(?i)(?<![A-Za-z])ond\s*:\s*", "2nd: ", text)
     # "{st Name" / "{nd Name" after place (brace OCR of 1/2)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"\{?\s*(?:st|nd|rd|th)\s+",
         r"\1 ",
         text,
     )
     # Leading single-letter dust: "1st: t Name" / "2nd: in   ond: Name" (in→strip)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s+"
         r"(?:[a-z]{1,3})\s{2,}(?=(?:ond\s*:|[A-Z\"'“]|\{))",
         r"\1 ",
         text,
     )
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s+"
         r"t\s+(?=[A-Z\"'“])",
         r"\1 ",
         text,
     )
     # Re-run place-echo after stripping "in   ond:" gaps
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"(?:ond|did|rd|st|th|nd|nnd|prd|ith)\s*:\s*",
         r"\1 ",
         text,
     )
     # Line junk before place: "I.              1st: Chris"
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^[A-Za-z]\.?\s{2,}(?=\d+(?:st|nd|rd|th)\s*:)",
         "",
         text,
     )
     # Missing colon: "1st Foxton" / "2nd Diana" (place + Capital name)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(\d+(?:st|nd|rd|th))\s+(?!Annual\b)(?=[A-Z\"'“])",
         r"\1: ",
         text,
     )
     # Semicolon after place rank (OCR colon→semicolon)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d*(?:st|nd|rd|th)|best|champion|reserve))\s*;",
         r"\1:",
         text,
     )
     # "Champion: Babe, owned by Reserve: Pepper, owned by …" — role glued after owned-by
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i),\s*owned\s+by\s+(?=(?:reserve|champion|best)\s*:)",
         "\n",
         text,
     )
     # Multi-place smash after an owned-by: "…owned by X 4th: Y" / "… Cilliers i 3rd: Y"
     # (gated on owned-by so normal "10-12 1/2\" Champion:" stays one line)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)(owned\s+by\b[^\n]{1,90}?)\s+"
         r"(?=(\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)",
         r"\1\n",
@@ -828,21 +863,21 @@ def fix_place_rank_ocr(text: str) -> str:
     )
     # Doubled place ranks: "2nd: 3rd: Name" → keep the last place
     # Require digits (\d+) — bare "th" must not eat "Three"/"Tablemate".
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)(?:\b\d+(?:st|nd|rd|th)\s*:\s*)+(?=\d+(?:st|nd|rd|th)\s*:)",
         "",
         text,
     )
     # Repeated place after colon: "1st: 1st. Name" / "4th: 4th.Westwood"
     # Also rank dust without punct: "1st: 4th Blackland" / "2nd: 3rd Name"
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"(?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*[.:。．]?\s*",
         r"\1 ",
         text,
     )
     # Second pass: stray ordinal glued before the dog name (no trailing punct)
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s+"
         r"\d+(?:st|nd|rd|th)\s+(?=[A-Z\"'“])",
         r"\1 ",
@@ -1070,66 +1105,66 @@ def fix_ocr_li_confusion(text: str) -> str:
     text = _normalize_owned_by_ocr(text)
     text = _insert_missing_owned_by_phrase(text)
     # "O'Toole,owned by" missing space after comma
-    text = re.sub(r",(owned\s+by\b)", r", \1", text, flags=re.IGNORECASE)
+    text = _sub_same_line(r",(owned\s+by\b)", r", \1", text, flags=re.IGNORECASE)
     # "Ringlet,t, owned by" / "Name,x, owned" — gutter letter between commas
-    text = re.sub(
+    text = _sub_same_line(
         r",\s*[A-Za-z]\s*,\s*(?=owned\s+by\b)",
         ", ",
         text,
         flags=re.IGNORECASE,
     )
     # Missing comma before owned by: "Kid owned by" → "Kid, owned by"
-    text = re.sub(r"(?i)([^\s,])\s+owned\s+by\b", r"\1, owned by", text)
+    text = _sub_same_line(r"(?i)([^\s,])\s+owned\s+by\b", r"\1, owned by", text)
     # "Entriess 5" / "Entries 5" / "Entriess:" → "Entries: 5"
-    text = re.sub(r"(?i)\bEntriess?\s*:?\s*(\d+)\b", r"Entries: \1", text)
-    text = re.sub(r"(?i)\bEntriess\b", "Entries", text)
-    text = re.sub(r"(?i)\bEntricer\s*:?\s*(\d+)\b", r"Entries: \1", text)
-    text = re.sub(r"(?i)\bEntricer\b", "Entries", text)
+    text = _sub_same_line(r"(?i)\bEntriess?\s*:?\s*(\d+)\b", r"Entries: \1", text)
+    text = _sub_same_line(r"(?i)\bEntriess\b", "Entries", text)
+    text = _sub_same_line(r"(?i)\bEntricer\s*:?\s*(\d+)\b", r"Entries: \1", text)
+    text = _sub_same_line(r"(?i)\bEntricer\b", "Entries", text)
     # "Crntrine: OO" / "Entrine:" — Helvetica Entries mangling on handler headers
-    text = re.sub(r"(?i)\bCrntrines?\b", "Entries", text)
-    text = re.sub(r"(?i)\bEntrines?\b", "Entries", text)
-    text = re.sub(r"(?i)\bEntries\s*:\s*[Oo0]{1,2}\b", "Entries:", text)
-    text = re.sub(r"(?i)\bFan+m?[il1]lv\s+Class\b", "Family Class", text)
+    text = _sub_same_line(r"(?i)\bCrntrines?\b", "Entries", text)
+    text = _sub_same_line(r"(?i)\bEntrines?\b", "Entries", text)
+    text = _sub_same_line(r"(?i)\bEntries\s*:\s*[Oo0]{1,2}\b", "Entries:", text)
+    text = _sub_same_line(r"(?i)\bFan+m?[il1]lv\s+Class\b", "Family Class", text)
 
     # Bare "Entries" / "Entries:" tidy
-    text = re.sub(r"(?im)\bEntries\s*$", "Entries:", text)
+    text = _sub_same_line(r"(?im)\bEntries\s*$", "Entries:", text)
     # Mid-class OCR dust: lowercase-only ``entries:`` line is not a real header
-    text = re.sub(r"(?m)^entries\s*:\s*$", "", text)
+    text = _sub_same_line(r"(?m)^entries\s*:\s*$", "", text)
     # Empty class: bare Entries: with no count → Entries: 0 (preserve empty classes)
-    text = re.sub(r"(?im)^(.*?)\bEntries\s*:\s*$", r"\1Entries: 0", text)
+    text = _sub_same_line(r"(?im)^(.*?)\bEntries\s*:\s*$", r"\1Entries: 0", text)
     # Trailing space before comma: "Ravenswood Lady ,"
-    text = re.sub(r"([A-Za-z0-9.'])\s+,", r"\1,", text)
+    text = _sub_same_line(r"([A-Za-z0-9.'])\s+,", r"\1,", text)
     # "Hunter., owned" / doubled punct before comma
-    text = re.sub(r"([A-Za-z])\.,", r"\1,", text)
+    text = _sub_same_line(r"([A-Za-z])\.,", r"\1,", text)
     # "Reserve:Foxwarren" missing space after role colon
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:champion|reserve|best)\s*:)(?=[A-Za-z\"'])",
         r"\1 ",
         text,
     )
     # Name hardcodes: residual only (OCR reconcile already ran at page OCR time)
     for pat, repl in _OCR_NAME_PHRASES:
-        text = re.sub(pat, repl, text)
+        text = _sub_same_line(pat, repl, text)
     # After Novicé→Novice: strip "Novice Puppies - "" junk before Entries
-    text = re.sub(r"(?i)\b(Novice\s+Puppies)\s*[-–—]\s*[\"“”']?\s*", r"\1 ", text)
+    text = _sub_same_line(r"(?i)\b(Novice\s+Puppies)\s*[-–—]\s*[\"“”']?\s*", r"\1 ", text)
     # Class-header currency/glyph dust: "Novice Puppies ¥    Entries:"
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:Novice|Open|Puppy|Adults?|Working|Veteran|Senior)\s+[A-Za-z][A-Za-z'/\-]*)"
         r"\s*[¥£€¢§†‡¶•¤°]\s*(?=Entries\b)",
         r"\1 ",
         text,
     )
     # Height role abbreviation: `12 1/2-15" Champ:` → `… Champion:`
-    text = re.sub(r'(?i)(")\s*Champ\s*:', r'\1 Champion:', text)
-    text = re.sub(r"(?i)\bChamp\s*:(?=\s)", "Champion:", text)
+    text = _sub_same_line(r'(?i)(")\s*Champ\s*:', r'\1 Champion:', text)
+    text = _sub_same_line(r"(?i)\bChamp\s*:(?=\s)", "Champion:", text)
     # "iii            Champion:" / place dust "st!" / "d:" / "fh:" before name
     # Require "st!" or a dust token WITH colon — bare "d"/"st" ate Dogwood/Stephen.
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^(?:iii|ii|i)\s{2,}(?=(?:Champion|Reserve)\s*:)",
         "",
         text,
     )
-    text = re.sub(
+    text = _sub_same_line(
         r"(?i)\b((?:\d+(?:st|nd|rd|th)|best|champion|reserve)\s*:)\s*"
         r"(?:st!\s*|(?:sth?|d|fh|nd|rd)\s*:)\s*[_\-–—−]*\s*",
         r"\1 ",
@@ -1137,7 +1172,7 @@ def fix_ocr_li_confusion(text: str) -> str:
     )
     # Place line that is actually a height champion/reserve row:
     #   "5th: nder 12…" / "4th: 10-12 1/2\" Champion:" / "5th: 10-12 12\" Reserve:"
-    text = re.sub(
+    text = _sub_same_line(
         r"(?im)^\d+(?:st|nd|rd|th)\s*:\s*(?="
         r"(?:Under|Over|nder|ver)\s+\d|"
         r"\d{1,2}[\d\s./\"'%-]{0,24}(?:Champion|Reserve|Champ)\s*:)",
@@ -1145,9 +1180,9 @@ def fix_ocr_li_confusion(text: str) -> str:
         text,
     )
     # Multiword OCR splits first
-    text = re.sub(r"(?i)\bPhi\s+lhower\b", "Philhower", text)
-    text = re.sub(r"(?i)\bMai\s+vern\b", "Malvern", text)
-    text = re.sub(r"(?i)\bP\.?\s*0\.?\s*Box\b", "P.O. Box", text)
+    text = _sub_same_line(r"(?i)\bPhi\s+lhower\b", "Philhower", text)
+    text = _sub_same_line(r"(?i)\bMai\s+vern\b", "Malvern", text)
+    text = _sub_same_line(r"(?i)\bP\.?\s*0\.?\s*Box\b", "P.O. Box", text)
 
     def repl_token(m: re.Match) -> str:
         tok = m.group(0)
@@ -1166,7 +1201,7 @@ def fix_ocr_li_confusion(text: str) -> str:
                     return _title_preserve(tok, _OCR_LI_FIXES[variant])
         return tok
 
-    text = re.sub(r"[A-Za-z][A-Za-z'\-]*", repl_token, text)
+    text = _sub_same_line(r"[A-Za-z][A-Za-z'\-]*", repl_token, text)
 
     # Explicit high-confidence address phrases
     phrase_fixes = (
@@ -1177,7 +1212,7 @@ def fix_ocr_li_confusion(text: str) -> str:
         (r"(?i)\bMiilers\b", "Millers"),
     )
     for pat, repl in phrase_fixes:
-        text = re.sub(pat, repl, text)
+        text = _sub_same_line(pat, repl, text)
     # After name phrases so Cowasjee / Go-to-Ground repairs apply first
     text = normalize_judges_line_ocr(text)
     return text
@@ -1203,6 +1238,10 @@ def _normalize_owned_by_ocr(text: str) -> str:
     """Fix near-miss OCR of ``owned by`` (owend/owncd/…), not only a fixed list."""
     if not text:
         return text
+    # ``red by Exhibitor Dog`` is a class header, not an owner.
+    text = re.sub(
+        r"(?im)^\W*\w{0,5}[ \t]*\bby[ \t]+Exhibitor\b", "Bred by Exhibitor", text
+    )
 
     def repl(m: re.Match) -> str:
         word = m.group(1)
@@ -1407,7 +1446,7 @@ _COLUMN_MARK_RE = re.compile(r"(?i)^---\s*column\s+(?:LEFT|RIGHT)\s*---$")
 _SECTIONISH_RE = re.compile(
     r"(?i)entries\s*:|division\b|champion\s*&\s*reserve|"
     r"\bbest\b.+(?:bitch|dog|puppy)|"
-    r"\bpuppy\s+championship\b|"
+    r"\bpuppy\s+championship\b|\bbest\s+family\b|"
     r"\bintermediate\s+certificate\b|\btrick\s+class\b|"
     r"\b(?:novice|open|advanced|bred by|puppies|pups|adults|veterans?)\b|"
     r"\b(?:american|alabama|georgia|california|new\s+york|florida|kansas|missouri)\s+bred\b|"
@@ -1435,7 +1474,7 @@ _CLASS_HEADER_HINT_RE = re.compile(
     r"\b(?:smooth|rough|broken)\b|"
     r"\b(?:bitches|dogs)\b|"
     r"\bbest\b.+(?:bitch|dog|puppy)|"
-    r"\bpuppy\s+championship\b|"
+    r"\bpuppy\s+championship\b|\bbest\s+family\b|"
     r"\bintermediate\s+certificate\b|\btrick\s+class\b|"
     r"champion\s*&\s*reserve|"
     r"family\s+class|brace\b|stud\s+dog|brood\s+bitch|"
@@ -3318,6 +3357,9 @@ def is_owner_tail_trunc_line(line: str) -> bool:
     # Kennel printed in full: ``owned by The Bradford's Russell Run``
     if re.search(r"(?i)\brussell\s+run\s*$", s):
         return False
+    # Printed exactly so in 1994: surname "All" (four pages) and "Coffey & Cur".
+    if re.search(r"\bowned by (?:Laurell? All|Coffey & Cur)\s*$", s):
+        return False
     m = re.search(r"(?i)\bowned\s+by\b(.+)$", s)
     if not m:
         return False
@@ -4196,6 +4238,14 @@ def _iter_best_reserve_missing_header_hits(
             continue
         if _best_reserve_are_class_places(lines, i):
             continue
+        # Printed tie: Champion, Reserve, Reserve, then 4th (no 3rd).
+        if (
+            2 <= i < len(lines) - 1
+            and re.match(r"(?i)^Champion\s*:", lines[i - 2].strip())
+            and re.match(r"(?i)^Reserve\s*:", lines[i - 1].strip())
+            and re.match(r"(?i)^4th\s*:", lines[i + 1].strip())
+        ):
+            continue
         ok = False
         for j in range(i - 1, max(-1, i - 24), -1):
             t = lines[j].strip()
@@ -4304,7 +4354,11 @@ def _iter_place_rank_gap_hits(
                     flush()
                 place_ranks.append((rank, s))
             continue
-        if _looks_like_class_header_line(s) or _SECTIONISH_RE.search(s):
+        if (
+            _looks_like_class_header_line(s)
+            or _SECTIONISH_RE.search(s)
+            or re.search(r"(?i)\(continued\)\s*$", s)
+        ):
             flush()
             header = s[:80]
             continue
@@ -5765,12 +5819,12 @@ def normalize_height_class_ocr(text: str) -> str:
         # Cut-off leading 1 on heights: "2 1/2-15"" / "1/2-15"" / "12 1/2: Champion"
         (r'(?m)^2\s*1/2\s*-\s*15\s*"?', '12 1/2-15"'),
         (r'(?m)^1/2\s*-\s*15\s*"?', '12 1/2-15"'),
-        (r'(?i)\b12\s*1/2\s*:\s*(?=Champion|Reserve)', '12 1/2" '),
+        (r'(?i)\b12\s*1/2[ \t]*:[ \t]*(?=Champion|Reserve)', '12 1/2" '),
         # Stray colon after height quote: ``10-12 1/2": Champion:`` → ``…" Champion:``
-        (r'(?i)(")\s*:\s*(?=Champion|Reserve\b)', r"\1 "),
+        (r'(?i)(")[ \t]*:[ \t]*(?=Champion|Reserve\b)', r"\1 "),
     )
     for pat, repl in reps:
-        text = re.sub(pat, repl, text)
+        text = re.sub(_same_line_spaces(pat), repl, text)
     return text
 
 
@@ -6163,6 +6217,7 @@ def _reorder_puppy_championship_block(lines: list[str]) -> list[str]:
             i += 1
 
         champ = reserve = None
+        tied_reserves: list[str] = []
         has_pcr_header = False
         place_bodies: dict[int, list[str]] = {}
         other: list[str] = []
@@ -6175,6 +6230,11 @@ def _reorder_puppy_championship_block(lines: list[str]) -> list[str]:
             if m:
                 if m.group(1).lower() == "champion":
                     champ = m.group(2).strip()
+                elif reserve and _puppy_entry_dog_key(m.group(2)) != _puppy_entry_dog_key(
+                    reserve
+                ):
+                    # Printed tie for Reserve: keep both dogs.
+                    tied_reserves.append(m.group(2).strip())
                 else:
                     reserve = m.group(2).strip()
                 continue
@@ -6215,6 +6275,7 @@ def _reorder_puppy_championship_block(lines: list[str]) -> list[str]:
                 out.append(f"Champion: {champ}")
             if reserve:
                 out.append(f"Reserve: {reserve}")
+                out.extend(f"Reserve: {body}" for body in tied_reserves)
             out.extend(other)
             out.extend(orphans)
             continue
@@ -6229,6 +6290,7 @@ def _reorder_puppy_championship_block(lines: list[str]) -> list[str]:
                 out.append(f"Champion: {champ}")
             if reserve:
                 out.append(f"Reserve: {reserve}")
+                out.extend(f"Reserve: {body}" for body in tied_reserves)
             for num in sorted(k for k in ranked if k >= 3):
                 out.append(_place_line(num, ranked[num]))
             for num in sorted(k for k in ranked if k < 3):
@@ -7144,7 +7206,7 @@ def _demote_false_first_using_entries(text: str) -> str:
         m = re.match(r"(?i)^(\d+)(?:st|nd|rd|th)\s*:", s.strip())
         return int(m.group(1)) if m else None
 
-    for ln in lines:
+    for i, ln in enumerate(lines):
         s = ln.strip()
         if not s:
             out.append(ln)
@@ -7158,6 +7220,8 @@ def _demote_false_first_using_entries(text: str) -> str:
         ):
             m = _ENTRIES_COUNT_RE.search(s)
             entries_n = int(m.group(1)) if m else None
+            if re.search(r"(?i)\b(?:brace|pairs?|teams?|relay)\b", s):
+                entries_n = None  # both dogs of a pair share a rank
             places_seen = []
             out.append(ln)
             continue
@@ -7171,6 +7235,8 @@ def _demote_false_first_using_entries(text: str) -> str:
             # Yearbooks print six places at most, so a 1st after 6th starts a new
             # class whose header was lost; it is never a 7th.
             and max(places_seen) < min(entries_n, 6)
+            # 1st followed by 2nd is a tie or a new class, not a misread rank.
+            and next((_place_num(x) for x in lines[i + 1 :] if x.strip()), None) != 2
         ):
             seen_u = sorted(set(places_seen))
             # Contiguous 1..k, or one missing middle rank (``1st/3rd/4th`` then false 1st).
@@ -7495,6 +7561,21 @@ def _sort_place_lines_by_rank(place_lines: list[str]) -> list[str]:
     return sorted(place_lines, key=_key)
 
 
+def _same_place_dog(a: str, b: str) -> bool:
+    """True when two place lines name the same dog, allowing for OCR noise."""
+
+    def dog(line: str) -> str:
+        body = re.sub(r"(?i)^\s*\d+(?:st|nd|rd|th)\s*:", "", line)
+        body = re.split(r"(?i),?\s*\bowned\s+by\b", body)[0]
+        return re.sub(r"[^a-z0-9]", "", body.lower())
+
+    da, db = dog(a), dog(b)
+    n = min(len(da), len(db))
+    if n < 3:
+        return True
+    return SequenceMatcher(None, da[: n + 2], db[: n + 2]).ratio() >= 0.7
+
+
 def _reorder_scrambled_place_ranks_under_headers(text: str) -> str:
     """Sort ``1st``..``6th`` under a class header when ranks are out of order.
 
@@ -7552,6 +7633,10 @@ def _reorder_scrambled_place_ranks_under_headers(text: str) -> str:
         seen_r: dict[int, int] = {}
         for ln in places:
             r = int(rank_re.match(ln.strip()).group(1))
+            if r in seen_r and not _same_place_dog(uniq[seen_r[r]], ln):
+                # Two dogs with one rank is a printed tie, not an OCR echo.
+                uniq.append(ln)
+                continue
             if r in seen_r:
                 idx = seen_r[r]
                 if len(ln.strip()) > len(uniq[idx].strip()):
@@ -7580,7 +7665,7 @@ def _reorder_scrambled_place_ranks_under_headers(text: str) -> str:
         if already_ok:
             continue
         # Require contiguous 1..k (possibly incomplete) — don't invent ranks.
-        if sorted(ranks) != list(range(min(ranks), max(ranks) + 1)):
+        if sorted(set(ranks)) != list(range(min(ranks), max(ranks) + 1)):
             continue
         if min(ranks) != 1:
             continue
