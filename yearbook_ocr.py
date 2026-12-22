@@ -1411,12 +1411,20 @@ def _insert_missing_owned_by_phrase(text: str) -> str:
     if not text:
         return text
     out: list[str] = []
+    in_handler_class = False
     for ln in text.splitlines():
         m = _PLACE_ROLE_LINE_RE.match(ln.strip())
+        if not m and ln.strip() and not _MARKER_RE.match(ln.strip()):
+            # Handler classes list people, not dogs: a tie is printed as
+            # "6th: Megan Johnson, Kelly Hosier, Erik Harakaly" (1996 Vol 2).
+            in_handler_class = bool(re.search(r"(?i)\bhandlers?\b", ln))
         if not m or "," not in ln or _HAS_OWNER_CLAUSE_RE.search(ln):
             out.append(ln)
             continue
         prefix, body = m.group(1), m.group(2).strip()
+        if in_handler_class and body.count(",") >= 2:
+            out.append(ln)
+            continue
         # Junior/child empty dog: "2nd: , Courtney Bottington"
         if re.match(r"^,\s+\S", body):
             out.append(f"{prefix} {body.lstrip(', ').strip()}")
@@ -1460,6 +1468,9 @@ _SECTIONISH_RE = re.compile(
     r"\bbest\b.+(?:bitch|dog|puppy)|"
     r"\bpuppy\s+championship\b|\bbest\s+family\b|"
     r"\bintermediate\s+certificate\b|\btrick\s+class\b|"
+    # Printed without an entry count (1996 Vol 1); and the header of a class
+    # carried over from the facing page.
+    r"^championship\s+certificate\s*$|\(continued\)\s*$|"
     r"\b(?:novice|open|advanced|bred by|puppies|pups|adults|veterans?)\b|"
     r"\b(?:american|alabama|georgia|california|new\s+york|florida|kansas|missouri)\s+bred\b|"
     r"missing class header|"
@@ -3149,6 +3160,8 @@ _OWNER_TAIL_COMPLETE = frozenset(
         "key",
         "vaz",
         "zoe",
+        "zeb",
+        "yue",
         "smith",
         "hall",
         "brown",
@@ -3392,7 +3405,9 @@ def is_owner_tail_trunc_line(line: str) -> bool:
     # "Michelle Williams/Kimberly Wen".
     if re.search(
         r"\bowned by (?:Laurell? All|Coffey & Cur|Vicki Young & Dave Cap|"
-        r"Michelle Williams/Kimberly Wen)\s*$",
+        r"Michelle Williams/Kimberly Wen|Michelle Williams & Kimberly Hor|"
+        # 1996 Vol 2: "Springate Ruff-n-Tuff, owned by Amy , owned" and "Mary Web"
+        r"Amy|Mary Web)\s*$",
         s,
     ):
         return False
@@ -4364,6 +4379,11 @@ _PRINT_VERIFIED_PAIRS = frozenset(
             "2nd: Briarpatch Bidder, owned by Dan Tarchini",
             "4th: North Country Chelsea, owned by Elizabeth McArthur",
         ),
+        # 1996 Vol 2 printed page 88: dog name printed "wist Hughes of Loblolly"
+        (
+            "1st: Merrills Mountain Scout, owned by Eastlake Terriers",
+            "2nd: wist Hughes of Loblolly, owned by Debra Ellis",
+        ),
         # 1995 Vol 2 p. 18 of scan 143343: class printed 1st, 3rd, 4th, 5th, 6th
         (
             "1st: Blackland Cheyenne, owned by Kenneth & Rose Cox",
@@ -4719,13 +4739,22 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
     # Structural: place/champ line with a comma but no owned/bred by
     # (Junior/Child Handler names have no comma — skipped).
     n = 0
+    in_handler_class = False
     for ln in text.splitlines():
         s = ln.strip()
         if not re.match(r"(?i)^(?:\d+(?:st|nd|rd|th)|champion|reserve)\s*:", s):
+            if s and not _MARKER_RE.match(s):
+                in_handler_class = bool(re.search(r"(?i)\bhandlers?\b", s))
             continue
         if "," not in s:
             continue
         if re.search(r"(?i)\b(?:owned|bred)\s+by\b", s):
+            continue
+        # Tie in a handler class: several people on one line, no dog.
+        if in_handler_class and s.count(",") >= 2:
+            continue
+        # Handler name with a suffix: "1st: Bobby Duty, III".
+        if re.search(r",\s*(?:Jr|Sr|II|III|IV)\.?\s*$", s):
             continue
         # Printed as "Dog, owner's name n/a" when the owner was not supplied.
         if re.search(r"(?i),\s*owner's\s+name\s+n/a\s*$", s):
@@ -4868,6 +4897,9 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
         if not s:
             continue
         if trunc_place_re.match(s):
+            # Printed so in 1996 Vol 2, page 88 (checked on the page image).
+            if s == "2nd: wist Hughes of Loblolly, owned by Debra Ellis":
+                continue
             hits.append(("two_column_smash", s[:160]))
             n += 1
             continue
@@ -4897,6 +4929,14 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
             continue
         was_prev, prev_s = prev_s, s
         if _print_verified(was_prev, s):
+            continue
+        # 1996 yearbooks print these statements (in italics) in place of a
+        # placing; every one in the text was compared with the page image.
+        if re.match(
+            r"(?i)^\d+(?:st|nd|rd|th)\s*:\s*(?:not\s+provided(?:\s+by\s+trial\s+"
+            r"chair(?:man|person)|--contact\s+trial\s+chairman)?|not\s+reported)\s*$",
+            s,
+        ):
             continue
         if not_prov_re.match(s) or (
             lc_place_re.match(s)
@@ -7934,7 +7974,19 @@ def _drop_false_first_before_racing_champion_header(text: str) -> str:
                 k += 1
                 while k < len(lines) and not lines[k].strip():
                     k += 1
-            if k < len(lines) and _is_racing_champ_banner(lines[k].strip()):
+            # A 1st directly under its class header is a real row, and a
+            # page break between the 1st and the banner means the banner
+            # belongs to another printed page (1996 Vol 1: "1st: Jasper").
+            prev_real = next((x.strip() for x in reversed(out) if x.strip()), "")
+            crosses_page = any(
+                _MARKER_RE.match(lines[x].strip()) for x in range(i + 1, min(k + 1, len(lines)))
+            )
+            if (
+                k < len(lines)
+                and _is_racing_champ_banner(lines[k].strip())
+                and not crosses_page
+                and not _looks_like_class_header_line(prev_real)
+            ):
                 # Drop the false 1st; keep noise + champion banner.
                 i += 1
                 continue
