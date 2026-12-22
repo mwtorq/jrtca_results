@@ -601,6 +601,13 @@ def fix_place_rank_ocr(text: str) -> str:
     text = re.sub(r"(?im)^BEST\s*:\s*", "Best: ", text or "")
     text = re.sub(r"(?im)^RESERVE\s*:\s*", "Reserve: ", text or "")
     text = re.sub(r"(?im)^CHAMPION\s*:\s*", "Champion: ", text or "")
+    # Margin dust before a role: ``aos Reserve:`` / ``7 Champion:`` / ``'iim CHAMPION:``
+    text = re.sub(
+        r"(?m)^\W*(?:[a-z]{1,3}|\d)[ \t]+"
+        r"(?=(?:Champion|CHAMPION|Reserve|RESERVE|Best|BEST)[ \t]*:)",
+        "",
+        text or "",
+    )
     text = re.sub(r"(?im)^2eserve\s*:\s*", "Reserve: ", text or "")
     text = re.sub(r"(?im)^(?:d|t)eserve\s*:\s*", "Reserve: ", text or "")
     text = re.sub(r"(?im)^3ronze\s+Medallion\b", "Bronze Medallion", text or "")
@@ -722,14 +729,14 @@ def fix_place_rank_ocr(text: str) -> str:
     # "4th: 3 ey             4th: Rootie" / "1st: fn,             1st Name"
     # junk then repeated place (2nd place often missing colon); keep last place
     text = re.sub(
-        r"(?im)^(?:\d+(?:st|nd|rd|th)\s*:)\s*.{0,40}?\s{2,}"
+        r"(?im)^(?:\d+(?:st|nd|rd|th)\s*:)[ \t]*.{0,40}?[ \t]{2,}"
         r"(?=(\d+(?:st|nd|rd|th)\s*:?\s))",
         "",
         text,
     )
     # Same with only one space before the repeated place: "1st: fn, 1st Name"
     text = re.sub(
-        r"(?im)^(?:\d+(?:st|nd|rd|th)\s*:)\s+[A-Za-z]{1,4}[.,]?\s+"
+        r"(?im)^(?:\d+(?:st|nd|rd|th)\s*:)[ \t]+[A-Za-z]{1,4}[.,]?[ \t]+"
         r"(?=(\d+(?:st|nd|rd|th)\s*:?\s))",
         "",
         text,
@@ -795,7 +802,7 @@ def fix_place_rank_ocr(text: str) -> str:
     )
     # Missing colon: "1st Foxton" / "2nd Diana" (place + Capital name)
     text = re.sub(
-        r"(?im)^(\d+(?:st|nd|rd|th))\s+(?=[A-Z\"'“])",
+        r"(?im)^(\d+(?:st|nd|rd|th))\s+(?!Annual\b)(?=[A-Z\"'“])",
         r"\1: ",
         text,
     )
@@ -841,7 +848,9 @@ def fix_place_rank_ocr(text: str) -> str:
         r"\1 ",
         text,
     )
-    return _repair_orphan_owned_by_places(_repair_first_place_ocr(text))
+    return _move_role_lines_below_section_header(
+        _repair_orphan_owned_by_places(_repair_first_place_ocr(text))
+    )
 
 
 def _place_ordinal(n: int) -> str:
@@ -869,57 +878,86 @@ def _is_results_section_header(s: str) -> bool:
     return False
 
 
+def _move_role_lines_below_section_header(text: str) -> str:
+    """Put a Best:/Reserve: line back under its ``BEST … & RESERVE`` header.
+
+    OCR sometimes emits the slanted Reserve (or Best) line just above the header,
+    which leaves the section below with only one of its two role lines.
+    """
+    header_re = re.compile(
+        r"(?i)^(?:BEST\b.*|.*\bCHAMPION\s*)(?:&|\bAND\b)\s*RESERVE\s*:?$"
+    )
+    role_re = re.compile(r"(?i)^(best|champion|reserve)\s*:\s*\S")
+    lines = text.splitlines()
+    for i in range(1, len(lines) - 2):
+        stray = role_re.match(lines[i - 1].strip())
+        if not stray or not header_re.match(lines[i].strip()):
+            continue
+        below = role_re.match(lines[i + 1].strip())
+        if not below or role_re.match(lines[i + 2].strip()):
+            continue
+        # A role line above that still has its own partner belongs to the section above.
+        if i >= 2 and (
+            role_re.match(lines[i - 2].strip()) or header_re.match(lines[i - 2].strip())
+        ):
+            continue
+        stray_is_reserve = stray.group(1).lower() == "reserve"
+        if stray_is_reserve == (below.group(1).lower() == "reserve"):
+            continue
+        moved = lines[i - 1]
+        if stray_is_reserve:
+            lines[i - 1 : i + 2] = [lines[i], lines[i + 1], moved]
+        else:
+            lines[i - 1 : i + 1] = [lines[i], moved]
+    return "\n".join(lines)
+
+
 def _repair_orphan_owned_by_places(text: str) -> str:
-    """Assign missing place ranks to ``Name, owned by…`` lines that lost ``1st:``/``2nd:``."""
+    """Assign missing place ranks to ``Name, owned by…`` lines that lost ``1st:``/``2nd:``.
+
+    The rank comes from the line's position: one after the place line above it
+    (or 1st straight after a class header when 2nd follows). Lines never move,
+    and role lines such as ``10-12 1/2" Champion: Dog`` keep their role.
+    """
     if not text:
         return text
     place_re = re.compile(r"(?i)^(\d+)(?:st|nd|rd|th)\s*:")
+    role_re = re.compile(
+        r"(?i)\b(?:champion|reserve|resv|rsv|best|ch|adults?|pupp(?:y|ies)|veterans?)"
+        r"\s*[:;]"
+    )
     lines = text.splitlines()
-    out: list[str] = []
-    i = 0
-    n = len(lines)
-    while i < n:
-        ln = lines[i]
-        if _is_results_section_header(ln):
-            out.append(ln)
-            i += 1
+    ranks: list[int | None] = []
+    for ln in lines:
+        m = place_re.match(ln.strip())
+        ranks.append(int(m.group(1)) if m else None)
+    out = list(lines)
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if ranks[i] is not None or not re.search(r"(?i)\bowned\s+by\b", s):
             continue
-        # Gather a contiguous place/orphan block
-        block: list[str] = []
-        while i < n and not _is_results_section_header(lines[i]):
-            block.append(lines[i])
-            i += 1
-        placed: dict[int, str] = {}
-        orphans: list[str] = []
-        other: list[str] = []
-        for bl in block:
-            m = place_re.match(bl.strip())
-            if m:
-                num = int(m.group(1))
-                if 1 <= num <= 9 and num not in placed:
-                    placed[num] = bl
-                else:
-                    other.append(bl)
-            elif re.search(r"(?i)\bowned\s+by\b", bl) and not re.match(
-                r"(?i)^(?:champion|reserve|best)\s*:", bl.strip()
-            ):
-                orphans.append(bl)
-            else:
-                other.append(bl)
-        if orphans and placed:
-            missing = [p for p in range(1, 7) if p not in placed]
-            for orphan, pnum in zip(orphans, missing):
-                body = re.sub(r"(?i)^(?:\d*(?:st|nd|rd|th)\s*:)\s*", "", orphan).strip()
-                # OCR letter-dust ranks: ``d: Name`` / ``h: Name`` / ``tt Name``
-                body = re.sub(r"(?i)^(?:[a-z]{1,2}\s*:|tt)\s*", "", body).strip()
-                placed[pnum] = f"{_place_ordinal(pnum)}: {body}"
-            orphans = orphans[len(missing) :]  # unused leftovers
-            rebuilt = [placed[p] for p in sorted(placed)]
-            rebuilt.extend(orphans)
-            rebuilt.extend(other)
-            out.extend(rebuilt)
+        if role_re.search(s) or _is_results_section_header(s):
+            continue
+        prev = next((j for j in range(i - 1, -1, -1) if lines[j].strip()), None)
+        nxt = next((j for j in range(i + 1, len(lines)) if lines[j].strip()), None)
+        nxt_rank = ranks[nxt] if nxt is not None else None
+        if prev is None:
+            continue
+        if ranks[prev] is not None:
+            rank = ranks[prev] + 1
+            if nxt_rank is not None and nxt_rank not in (1, rank + 1):
+                continue
+        elif _is_results_section_header(lines[prev]) and nxt_rank == 2:
+            rank = 1
         else:
-            out.extend(block)
+            continue
+        if rank > 6:
+            continue
+        # OCR letter-dust ranks: ``d: Name`` / ``h: Name`` / ``tt Name``
+        body = re.sub(r"(?i)^(?:\d*(?:st|nd|rd|th)\s*:)\s*", "", s).strip()
+        body = re.sub(r"(?i)^(?:[a-z]{1,2}\s*:|tt\b)\s*", "", body).strip()
+        out[i] = f"{_place_ordinal(rank)}: {body}"
+        ranks[i] = rank
     return "\n".join(out)
 
 
@@ -3565,7 +3603,7 @@ def _complete_owner_tail_stubs_from_document(text: str) -> str:
 
 
 _BEST_RESERVE_SECTION_RE = re.compile(
-    r"(?i)^(?:(?:SPECIAL\s+AWARD,\s*)?BEST\b.+\bRESERVE\b|"
+    r"(?i)^(?:Class\s+\d+[A-Z]?\s*[.:]\s*)?(?:(?:SPECIAL\s+AWARD,\s*)?BEST\b.+\bRESERVE\b|"
     r"BEST\s+(?:DOG|BITCH|PUP|WORKING|OPEN|4-6|NATURAL|TERRIER|JRTCA|FAMILY|VETERAN)\b|"
     # BEST JRTCA WORKING TERRIER (with optional Entries / OCR truncation)
     r"BEST\s+JRTCA\s+WOR(?:KING)?(?:\s+TERRIER)?\b|"
@@ -3769,11 +3807,14 @@ def _iter_incomplete_entries_hits(
         header = ""
         place_ranks = []
 
-    for line in lines:
+    for i, line in enumerate(lines):
         if len(hits) >= max_samples:
             break
         s = line.strip()
         if not s:
+            continue
+        if entries_n is not None and _best_reserve_are_class_places(lines, i):
+            place_ranks.append(1)
             continue
         if _PAGE_BREAK_RE.match(s) or _COLUMN_MARK_RE.match(s) or _MARKER_RE.match(s):
             continue
@@ -4115,6 +4156,26 @@ def _iter_missing_trial_header_hits(
     return hits
 
 
+def _best_reserve_are_class_places(lines: list[str], i: int) -> bool:
+    """True when ``lines[i]`` is a Best: that the yearbook prints as first place.
+
+    Some 1993 classes print Best, Reserve, 3rd, 4th under one ``Entries: N``
+    header. All of header, Reserve and 3rd must be there, so a class that lost
+    its places still fails.
+    """
+    if not re.match(r"(?i)^Best\s*:\s+\S", lines[i].strip()):
+        return False
+    prev = next((t.strip() for t in reversed(lines[:i]) if t.strip()), "")
+    if not re.search(r"(?i)\bEntries\s*:\s*\d+\s*$", prev):
+        return False
+    after = [t.strip() for t in lines[i + 1 : i + 6] if t.strip()][:2]
+    return (
+        len(after) == 2
+        and bool(re.match(r"(?i)^Reserve\s*:\s+\S", after[0]))
+        and bool(re.match(r"(?i)^3rd\s*:\s+\S", after[1]))
+    )
+
+
 def _iter_best_reserve_missing_header_hits(
     lines: list[str], *, max_samples: int = 40
 ) -> list[tuple[str, str]]:
@@ -4133,6 +4194,8 @@ def _iter_best_reserve_missing_header_hits(
             continue
         if not re.match(r"(?i)^(?:Best|Reserve)\s*:\s+\S", s):
             continue
+        if _best_reserve_are_class_places(lines, i):
+            continue
         ok = False
         for j in range(i - 1, max(-1, i - 24), -1):
             t = lines[j].strip()
@@ -4149,6 +4212,12 @@ def _iter_best_reserve_missing_header_hits(
                 break
             # paired Champion/Best immediately above is enough
             if re.match(r"(?i)^(?:Best|Champion)\s*:\s+\S", t):
+                ok = True
+                break
+            # 1993 National: ``12-1/2" - 15" Puppy CH: Dog`` / ``... Adult: Dog``
+            if re.match(
+                r"(?i)^\d.{0,24}\b(?:Puppy\s+CH|Adult)\s*:\s+\S", t
+            ):
                 ok = True
                 break
             # racing height Champion/Reserve lines
@@ -6562,7 +6631,7 @@ def _is_ocr_noise_line(s: str) -> bool:
             r"suitability|spayed|neutered|fox|bronze|silver|gold|"
             r"championship|certificate|pre-|gtg|smooth|broken|rough|"
             r"puppies|bitches|dogs|"
-            r"national|challenge|stakes|memorial|kipper|terriers|breeder(?:'?s)?|trick|relay)\b",
+            r"national|challenge|stakes|memorial|kipper|terriers?|class|race|breeder(?:'?s)?|trick|relay)\b",
             s,
         ):
             return False
