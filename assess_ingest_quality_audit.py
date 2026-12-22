@@ -37,6 +37,7 @@ from yearbook_ocr import audit_results_ocr_page, finalize_results_ocr
 
 ROOT = Path(r"c:\Users\mw\OneDrive - timberwilde.net\repos\jrtca_results")
 BASE = ROOT / "_ocr_baseline_v2" / "yearbook_1990_2001"
+UPDATED = ROOT / "Updated Yearbook Scans"
 MANIFEST = ROOT / "_pipeline_year_manifest.json"
 CATALOG = "_OCR_CLEANUP_CATALOG_HANDOFF.md"
 
@@ -414,6 +415,16 @@ def collect_paths(years: list[int], extra: list[Path]) -> dict[int, list[Path]]:
         ydir = BASE / str(y)
         if ydir.is_dir():
             by_year[y].extend(sorted(ydir.rglob("*_ocr_hqmax.txt")))
+        # D17: every committed Updated hqmax is PRIMARY, so audit the ones the
+        # baseline mirror lacks. prefer_pdfs() skips YYYY-MM-DD_HHMMSS scans as
+        # single-page leaves, but those are multi-page volumes.
+        mirrored = {p.name for p in by_year[y]}
+        for folder in sorted(UPDATED.glob(f"{y}*")):
+            by_year[y].extend(
+                p
+                for p in sorted(folder.rglob("*_ocr_hqmax.txt"))
+                if p.name not in mirrored
+            )
     for p in extra:
         y = year_from_path(p)
         if y is None:
