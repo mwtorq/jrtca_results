@@ -3942,7 +3942,7 @@ def _iter_incomplete_entries_hits(
             # PARKED / Source notes are not classes; never open Entries:N from them.
             continue
         if re.match(
-            r"(?i)^(?:results\s+(?:were\s+)?not\s+(?:provided|available)\b|no\s+qualifying\s+entries\b|\(?no\s+qualifiers\b|none\s+qualified\b|no\s+completions\b)",
+            r"(?i)^(?:results\s+(?:were\s+)?not\s+(?:provided|available)\b|no\s+qualifying\s+entries\b|\(?no\s+qualifiers\b|none\s+qualified\b|no\s+completions\b|all\s+disqualified\b|no\s+finishers\b)",
             s,
         ):
             # The yearbook printed the class but had no placings for it
@@ -3976,6 +3976,9 @@ def _iter_incomplete_entries_hits(
                     r"^\s*adults?\b|^\s*puppies?\b",
                     s,
                 )
+                # 2001 Vol I prints "Child Handler (All Winners)" with a
+                # list of names and no place labels.
+                and not re.search(r"(?i)\ball\s+winners\b", s)
             ):
                 entries_n = n
                 header = s
@@ -4342,9 +4345,17 @@ def _iter_best_reserve_missing_header_hits(
             and _MARKER_RE.match(lines[i - 1].strip())
             and any(
                 re.match(r"(?i)^Champion\s*:\s+\S", lines[j].strip())
-                for j in (i - 2, i - 3)
+                for j in (i - 2, i - 3, i - 4)
                 if j >= 0
             )
+        ):
+            continue
+        # Reserve as the first line under a PARKED note: the page does not
+        # follow the one before it, so its Champion line is not in reach.
+        if (
+            re.match(r"(?i)^Reserve\s*:", s)
+            and i >= 1
+            and re.match(r"(?i)^#?\s*PARKED\b", lines[i - 1].strip())
         ):
             continue
         # Printed tie: Champion, Reserve, Reserve, then 4th (no 3rd).
@@ -4467,6 +4478,20 @@ _PRINT_VERIFIED_PAIRS = frozenset(
         (
             "Reserve: Kensington Batman, owned by Lisa Richards",
             "Reserve: Horsemasters Mick, owned by Paul McWilliams",
+        ),
+        # 2001 Vol I printed p. 87: printed Champion, Reserve, 2nd, 2nd, 2nd, 6th
+        (
+            "2nd: Salt Valley Tommy Boy, owned by Jan Finnerty",
+            "6th: Runamuk Cloe, owned by Michelle Davies",
+        ),
+        # 2001 Vol III pt 2: printed Champion, Reserve, Reserve
+        (
+            "Reserve: The Wild West Hank, owned by Lloyd & Ann Wendland",
+            "Reserve: Firethorn Jinx, owned by Mary Bayley",
+        ),
+        (
+            "Reserve: David Tannin",
+            "Reserve: Jessica Shinn",
         ),
         # 2000 Vol III printed p. 73: Youth High Score printed Champion, Reserve, Reserve
         (
@@ -4710,6 +4735,7 @@ def _iter_place_before_section_smash_hits(
     place_re = re.compile(r"(?i)^(\d+)(?:st|nd|rd|th)\s*:")
     after_page = False
     last_was_agility = False
+    prev_rank = 0  # rank of the last place row of the class running into the page end
     for i, line in enumerate(lines):
         if len(hits) >= max_samples:
             break
@@ -4720,6 +4746,19 @@ def _iter_place_before_section_smash_hits(
             _MARKER_RE.match(s) and re.search(r"(?i)page\s+\d+", s)
         ):
             after_page = True
+            continue
+        _pm = place_re.match(s)
+        if _pm and not after_page:
+            prev_rank = int(_pm.group(1))
+        elif not after_page and (
+            _looks_like_class_header_line(s) or _SECTIONISH_RE.search(s)
+        ):
+            prev_rank = 0
+        if re.match(r"(?i)^#?\s*PARKED\b", s):
+            # The page does not follow the one before it: a place row at its
+            # top belongs to a class on a page that is not in this scan pass.
+            after_page = False
+            prev_rank = 0
             continue
         if _COLUMN_MARK_RE.match(s) or _MARKER_RE.match(s):
             continue
@@ -4750,6 +4789,12 @@ def _iter_place_before_section_smash_hits(
         if after_page and _looks_like_trial_title_line(s):
             continue
         if after_page and place_re.match(s):
+            if prev_rank and int(place_re.match(s).group(1)) == prev_rank + 1:
+                # The class runs over the page end: this row is its next place
+                # (2001 Vol III pt 2: 4th at the page foot, 5th at the next top).
+                after_page = False
+                prev_rank = 0
+                continue
             for j in range(i + 1, min(len(lines), i + 8)):
                 t = lines[j].strip()
                 if not t:
