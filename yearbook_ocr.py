@@ -1640,6 +1640,12 @@ def _iter_post_page_missing_header_indices(lines: list[str]) -> list[int]:
         s = line.strip()
         if not s:
             continue
+        if re.match(r"(?i)^#?\s*PARKED\b", s):
+            # Known break stated by a park note: forget the class before it.
+            entries_n = None
+            place_ranks = []
+            armed_post_page = False
+            continue
         if _looks_like_class_header_line(s) or _SECTIONISH_RE.search(s):
             entries_n = _class_entries_n(s)
             place_ranks = []
@@ -1703,6 +1709,11 @@ def _iter_class_header_gap_indices(lines: list[str]) -> list[int]:
         was_prev, prev_s = prev_s, s
         if _COLUMN_MARK_RE.match(s) or _MARKER_RE.match(s):
             # Column/page/ensemble markers: classic mid-class arm resets.
+            gap_armed = False
+            continue
+        if re.match(r"(?i)^#?\s*PARKED\b", s):
+            # A park note states a known break (for example a scan pass that
+            # holds only every other printed page): what follows is not a gap.
             gap_armed = False
             continue
         if _PLACE_FIRST_RE.match(s):
@@ -3930,8 +3941,12 @@ def _iter_incomplete_entries_hits(
         if _is_hq_metadata_line(s):
             # PARKED / Source notes are not classes; never open Entries:N from them.
             continue
-        if re.match(r"(?i)^results\s+(?:were\s+)?not\s+(?:provided|available)\b", s):
-            # The yearbook printed the class but had no placings for it.
+        if re.match(
+            r"(?i)^(?:results\s+(?:were\s+)?not\s+(?:provided|available)\b|no\s+qualifying\s+entries\b|\(?no\s+qualifiers\b|none\s+qualified\b|no\s+completions\b)",
+            s,
+        ):
+            # The yearbook printed the class but had no placings for it
+            # ("No Qualifying Entries" under go-to-ground classes, 2000).
             entries_n = None
             header = ""
             place_ranks = []
@@ -4003,6 +4018,13 @@ def _iter_midclass_page_dropout_hits(
             break
         s = line.strip()
         if not s:
+            continue
+        # A PARKED note says the page does not follow the one before it:
+        # a class cannot continue across it.
+        if re.match(r"(?i)^#?\s*PARKED\b", s):
+            in_class = False
+            place_ranks = []
+            saw_page = False
             continue
         # HQ preamble (Source: …pdf) can match height-ish SECTIONISH on dates.
         if _is_hq_metadata_line(s):
@@ -4420,6 +4442,36 @@ _PRINT_VERIFIED_PAIRS = frozenset(
         (
             "4th: Hooligan, owned by Frank & Vickey Hines",
             "1st: Briddle Creek Ben, owned by Joe & Linda Hosmer",
+        ),
+        # 2000 Vol I, printed pages 66 and 90: Youth High Score printed as
+        # Champion, Reserve, Reserve (tie for reserve).
+        (
+            "Reserve: Vixen Trace Jewels, handled by Amber Prete",
+            "Reserve: Terrier-ific Blue Jeans, handled by Danielle Schepman",
+        ),
+        (
+            "Reserve: J & J Jacque Rousseau, handled by Grant Erickson",
+            "Reserve: Little Miss Molly, handled by Garrett Erickson",
+        ),
+        # 2000 Vol II printed p. 43: Youth High Score printed Champion, Reserve, Reserve
+        (
+            "Reserve: Lost Creek Aspen, handled by Sarah Cranor",
+            "Reserve: Troon Quarry Fancy, handled by Nicole Santos",
+        ),
+        # 2000 Vol II printed p. 83: Puppy Championship printed Champion, Reserve, Reserve, 3rd
+        (
+            "Reserve: Anderson Acres Rascal, owned by Tony Anderson",
+            "Reserve: T.J. Farms Ricochet, owned by Brooks Chase Terriers",
+        ),
+        # 2000 Vol III printed p. 41: Veteran Championship printed Champion, Reserve, Reserve, 3rd
+        (
+            "Reserve: Kensington Batman, owned by Lisa Richards",
+            "Reserve: Horsemasters Mick, owned by Paul McWilliams",
+        ),
+        # 2000 Vol III printed p. 73: Youth High Score printed Champion, Reserve, Reserve
+        (
+            "Reserve: Nichole Besyk-Weimann",
+            "Reserve: Adam Conrad",
         ),
         # 1995 Vol 2 p. 18 of scan 143343: class printed 1st, 3rd, 4th, 5th, 6th
         (
@@ -4978,6 +5030,10 @@ def audit_results_ocr_page(text: str, *, max_samples: int = 3) -> list[tuple[str
             r"chair(?:man|person)|--contact\s+trial\s+chairman)?|not\s+reported)\s*$",
             s,
         ):
+            continue
+        # Printed so in 2000 Vol III, pt 2, scan page 39 (checked on the
+        # page image): the place line reads "3rd: didn't compete".
+        if re.match(r"^\d(?:st|nd|rd|th): didn't compete$", s):
             continue
         if not_prov_re.match(s) or (
             lc_place_re.match(s)
@@ -6894,7 +6950,7 @@ def _is_ocr_noise_line(s: str) -> bool:
             r"(?i)\b(?:dog|bitch|bitches|dogs|pup|pups|novice|open|advanced|"
             r"starters|adults?|pairs?|brace|utility|jumpers?|"
             r"family|bred|youth|child|junior|handler|pee\s*wee|showmanship|"
-            r"working|veterans?|racing|agility|steeple|"
+            r"working|veterans?|racing|agility|obedience|steeple|"
             r"(?:on|off)\s+lead|trailing|locating|"
             r"suitability|spayed|neutered|fox|bronze|silver|gold|"
             r"championship|certificate|pre-|gtg|smooth|broken|rough|"
