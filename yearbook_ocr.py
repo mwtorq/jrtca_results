@@ -4384,6 +4384,10 @@ def _iter_best_reserve_missing_header_hits(
             if re.match(r"(?i)^(?:Best|Champion)\s*:\s+\S", t):
                 ok = True
                 break
+            # 1996 Vol II printed section title: "High Score Off-Lead Agility I & II"
+            if re.match(r"(?i)^High\s+Score\b.{0,40}\bAgility\b", t):
+                ok = True
+                break
             # 1993 National: ``12-1/2" - 15" Puppy CH: Dog`` / ``... Adult: Dog``
             if re.match(
                 r"(?i)^\d.{0,24}\b(?:Puppy\s+CH|Adult)\s*:\s+\S", t
