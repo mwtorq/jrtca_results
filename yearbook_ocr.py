@@ -1695,16 +1695,19 @@ def _iter_class_header_gap_indices(lines: list[str]) -> list[int]:
     """
     gaps: list[int] = []
     gap_armed = False
+    prev_s = ""
     for i, line in enumerate(lines):
         s = line.strip()
         if not s:
             continue
+        was_prev, prev_s = prev_s, s
         if _COLUMN_MARK_RE.match(s) or _MARKER_RE.match(s):
             # Column/page/ensemble markers: classic mid-class arm resets.
             gap_armed = False
             continue
         if _PLACE_FIRST_RE.match(s):
-            if gap_armed:
+            # A class printed without its header line (checked on the scan) is not a gap.
+            if gap_armed and not _print_verified(was_prev, s):
                 gaps.append(i)
             gap_armed = False
         elif _PLACE_NON_FIRST_RE.match(s) or _CHAMP_RESERVE_ROLE_RE.match(s):
@@ -4309,6 +4312,19 @@ def _iter_best_reserve_missing_header_hits(
             continue
         if i and _print_verified(lines[i - 1].strip(), s):
             continue
+        # Reserve as the first line of a page, where the Champion line closed
+        # the page before (only the page marker and a footer line between).
+        if (
+            re.match(r"(?i)^Reserve\s*:", s)
+            and i >= 2
+            and _MARKER_RE.match(lines[i - 1].strip())
+            and any(
+                re.match(r"(?i)^Champion\s*:\s+\S", lines[j].strip())
+                for j in (i - 2, i - 3)
+                if j >= 0
+            )
+        ):
+            continue
         # Printed tie: Champion, Reserve, Reserve, then 4th (no 3rd).
         if (
             2 <= i < len(lines) - 1
@@ -4398,6 +4414,12 @@ _PRINT_VERIFIED_PAIRS = frozenset(
         (
             "High Score: Elizabeth Wishe",
             "Reserve: Jeffrey Finkernagel",
+        ),
+        # 1999 Vol II, pt 1, scan page 6: a class is printed without its header
+        # line; the 1st place follows the 4th place of the class before it.
+        (
+            "4th: Hooligan, owned by Frank & Vickey Hines",
+            "1st: Briddle Creek Ben, owned by Joe & Linda Hosmer",
         ),
         # 1995 Vol 2 p. 18 of scan 143343: class printed 1st, 3rd, 4th, 5th, 6th
         (
